@@ -72,7 +72,9 @@ def is_beta_player(interaction):
 
 def may_use_system(interaction):
     """Launch protects players, not server owners/administrators."""
-    return is_open(getattr(interaction, 'guild_id', None)) or is_management_actor(interaction) or is_beta_player(interaction)
+    return (is_management_actor(interaction)
+            or is_beta_player(interaction)
+            or is_open(getattr(interaction, 'guild_id', None)))
 
 
 def allow_component(interaction, item=None, modal=None):
