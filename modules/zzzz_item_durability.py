@@ -1,4 +1,3 @@
-
 """Discord RP｜商品使用次數管理。
 
 B02 美妝保養：每件 2～7 次。
@@ -24,7 +23,7 @@ from core.database import transaction
 LOG = logging.getLogger(__name__)
 
 CATEGORY_LIMITS = {
-    "B02": (2, 7),
+    "B02": (2, 10),
     "B04": (3, 6),
 }
 
