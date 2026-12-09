@@ -474,125 +474,34 @@ def require_owner(
 # ==========================================
 
 class B09Shop(commands.Cog):
-
-    group = app_commands.Group(
-        name="b09",
-        description="B09 特殊道具店管理",
-        guild_only=True,
-    )
+    """自動上架現有 B09 清單，無額外斜線指令。"""
 
     def __init__(self, bot):
         self.bot = bot
 
+    async def _publish(self, guild):
+        try:
+            result = await asyncio.to_thread(import_catalog, str(guild.id))
+            # 兌換功能尚未實作：先建立索引但停售，避免收錢卻不能兌換。
+            await asyncio.to_thread(retire_legacy_special_products, str(guild.id))
+            LOG.info("B09 已檢查伺服器 %s 的商品：%s", guild.id, result)
+        except Exception:
+            LOG.exception("B09 自動上架失敗：伺服器 %s", guild.id)
+
     async def cog_load(self):
-        await asyncio.to_thread(
-            init_db
-        )
+        await asyncio.to_thread(init_db)
+        for guild in self.bot.guilds:
+            await self._publish(guild)
 
-    @group.command(name="下架舊商品", description="下架舊20種特殊憑證（不清除已購庫存與紀錄）")
-    async def retire_special(self, interaction: discord.Interaction):
-        try:
-            require_owner(interaction)
-            await asyncio.to_thread(retire_legacy_special_products, interaction.guild_id)
-            await interaction.response.send_message(
-                "✅ 已將本模組登記的20種舊特殊憑證下架。現有玩家持有物及交易歷史不會刪除。普通抽獎券仍按抽獎系統設定販售。",ephemeral=True)
-        except (ValueError,sqlite3.Error) as exc:
-            await interaction.response.send_message(f"⚠️ {exc}",ephemeral=True)
+    @commands.Cog.listener()
+    async def on_ready(self):
+        for guild in self.bot.guilds:
+            await self._publish(guild)
 
-    @group.command(
-        name="上架",
-        description="批量上架 20 件特殊道具",
-    )
-    async def publish(
-        self,
-        interaction: discord.Interaction,
-    ):
-        try:
-            require_owner(interaction)
+    @commands.Cog.listener()
+    async def on_guild_join(self, guild):
+        await self._publish(guild)
 
-        except ValueError as exc:
-            await interaction.response.send_message(
-                f"⚠️ {exc}",
-                ephemeral=True,
-            )
-            return
-
-        return await interaction.response.send_message(
-            "⛔ 舊版20種特殊憑證已停止上架。請使用 /b09 下架舊商品 清理原有貨架；普通抽獎券由抽獎管理中心上架。",ephemeral=True)
-
-        # 舊版匯入邏輯封存，不可再由玩家操作。
-        await interaction.response.defer(
-            ephemeral=True
-        )
-
-        try:
-            result = await asyncio.to_thread(
-                import_catalog,
-                interaction.guild_id,
-            )
-
-        except (
-            ValueError,
-            sqlite3.Error,
-        ) as exc:
-            result = (
-                f"⚠️ 上架失敗：{exc}"
-            )
-
-        except Exception:
-            LOG.exception(
-                "B09 商品上架失敗"
-            )
-
-            result = (
-                "⚠️ 商品上架失敗，"
-                "請查看 Railway 日誌。"
-            )
-
-        await interaction.followup.send(
-            str(result)[:1900],
-            ephemeral=True,
-        )
-
-    @group.command(
-        name="查詢",
-        description="查詢 B09 商品登記進度",
-    )
-    async def query(
-        self,
-        interaction: discord.Interaction,
-    ):
-        await interaction.response.defer(
-            ephemeral=True
-        )
-
-        try:
-            result = await asyncio.to_thread(
-                query_catalog,
-                interaction.guild_id,
-            )
-
-        except Exception:
-            LOG.exception(
-                "B09 商品查詢失敗"
-            )
-
-            result = (
-                "⚠️ 商品查詢失敗，"
-                "請查看 Railway 日誌。"
-            )
-
-        await interaction.followup.send(
-            str(result)[:1900],
-            ephemeral=True,
-        )
-
-
-# ==========================================
-# 模組載入
-# ==========================================
 
 async def setup(bot: commands.Bot):
-    await bot.add_cog(
-        B09Shop(bot)
-    )
+    await bot.add_cog(B09Shop(bot))
