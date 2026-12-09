@@ -1147,9 +1147,9 @@ def gift(
             "不能贈送給同一個角色。"
         )
 
-    if not 1 <= quantity <= 10000:
+    if not 1 <= quantity <= 30:
         raise ValueError(
-            "轉讓數量必須介於1至10000。"
+            "每次贈送數量必須介於 1～30 件；沒有每日贈送總量限制。"
         )
 
     with transaction() as conn:
@@ -1671,7 +1671,7 @@ class ShopActionModal(discord.ui.Modal):
 
         if kind in ("buy", "gift"):
             self.quantity = discord.ui.TextInput(
-                label="數量",
+                label="贈送數量（1～30）" if kind == "gift" else "數量",
                 default="1",
                 max_length=8,
             )
@@ -1709,7 +1709,7 @@ class ShopActionModal(discord.ui.Modal):
                     str(self.quantity.value)
                 )
 
-                if not 1 <= quantity <= 10000:
+                if not 1 <= quantity <= (30 if self.kind == "gift" else 10000):
                     raise ValueError()
 
             if self.kind == "gift":
