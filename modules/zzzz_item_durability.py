@@ -1,6 +1,7 @@
 """Discord RP｜商品使用次數管理。
 
-B02 美妝保養：每件 2～7 次。
+B02 美妝保養：每件 2～10 次。
+B05 演藝用品及 B06 書籍文具：每件 2～10 次。
 B04 數位科技：每件 2～10 次。
 
 每件商品獨立記錄剩餘次數。
@@ -25,6 +26,8 @@ LOG = logging.getLogger(__name__)
 CATEGORY_LIMITS = {
     "B02": (2, 10),
     "B04": (2, 10),
+    "B05": (2, 10),
+    "B06": (2, 10),
 }
 
 
@@ -78,7 +81,7 @@ def configure_item(
 
     if category_code not in CATEGORY_LIMITS:
         raise ValueError(
-            "只有 B02、B04 支援此使用次數設定。"
+            "只有 B02、B04、B05、B06 支援此使用次數設定。"
         )
 
     low, high = CATEGORY_LIMITS[category_code]
@@ -311,5 +314,5 @@ async def setup(bot: commands.Bot):
 
     LOG.info(
         "商品使用次數資料層已載入："
-        "B02 2～10 次、B04 2～10 次。"
+        "B02、B04、B05、B06 均為 2～10 次。"
     )
