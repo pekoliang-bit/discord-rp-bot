@@ -2720,12 +2720,16 @@ class CharacterSelect(discord.ui.View):
                     ephemeral=True
                 )
 
-            await x.response.edit_message(
-                content='🐾 **寵物中心**\n購買寵物會依序自動顯示品種、用品、須知與付款。\n用品商城可按類別選擇、勾選多款並分別填數量。',
-                view=PetHomeView(
-                    x, int(select.values[0])
+            await x.response.defer()
+            try:
+                view = await asyncio.to_thread(PetHomeView, x, int(select.values[0]))
+                await x.edit_original_response(
+                    content='🐾 **寵物中心**\n購買寵物會依序自動顯示品種、用品、須知與付款。\n用品商城可按類別選擇、勾選多款並分別填數量。',
+                    view=view,
                 )
-            )
+            except Exception:
+                LOG.exception('寵物中心角色選擇失敗')
+                await x.edit_original_response(content='⚠️ 寵物中心暫時無法讀取，請管理員查看 Render Logs。', view=None)
 
         select.callback = chosen
         self.add_item(select)
@@ -2877,53 +2881,54 @@ class PetCenter(commands.Cog):
             )
 
         await i.response.defer(ephemeral=True, thinking=True)
-        # 群組建立者不需要角色，即可查看所有寵物中心分類與管理入口。
-        # 但不因此取得玩家寵物的治療、訓練、扣款操作權。
-        if i.user.id == i.guild.owner_id:
-            return await i.edit_original_response(
-                content='🐾 **寵物中心｜群主完整預覽**\n可直接檢視購買、用品、醫療、訓練及協尋分類，不需要先選寵物。',
-                view=OwnerPetOverviewView(i))
-
-        rows = await asyncio.to_thread(mine, i.guild_id, i.user.id)
-
-        if not rows:
-            if staff(i):
-                # 管理員尚未啟用角色也能瀏覽服務與商品管理；
-                # 玩家交易仍需自己的角色，絕不能使用虛構的角色 ID。
+        try:
+            # 群組建立者不需要角色，即可查看所有寵物中心分類與管理入口。
+            # 但不因此取得玩家寵物的治療、訓練、扣款操作權。
+            if i.user.id == i.guild.owner_id:
                 return await i.edit_original_response(
-                    content='🐾 **寵物中心｜管理員預覽**\n'
-                    '服務：購買寵物、寵物用品商城、寵物醫療中心、'
-                    '傷病治療、寵物訓練、寵物協尋。\n'
-                    '🔧 可先進入商品管理。要實際測試購買與醫療，'
-                    '請先啟用自己名下的角色。',
-                    view=StaffPetPreviewView(i)
-                )
-            return await i.edit_original_response(
-                content='請先啟用自己的角色。'
-            )
+                    content='🐾 **寵物中心｜群主完整預覽**\n可直接檢視購買、用品、醫療、訓練及協尋分類，不需要先選寵物。',
+                    view=OwnerPetOverviewView(i))
 
-        await i.edit_original_response(
-            content='🐾 請選擇角色。',
-            view=CharacterSelect(i, rows)
-        )
+            rows = await asyncio.to_thread(mine, i.guild_id, i.user.id)
+
+            if not rows:
+                if staff(i):
+                    # 管理員尚未啟用角色也能瀏覽服務與商品管理；
+                    # 玩家交易仍需自己的角色，絕不能使用虛構的角色 ID。
+                    return await i.edit_original_response(
+                        content='🐾 **寵物中心｜管理員預覽**\n'
+                        '服務：購買寵物、寵物用品商城、寵物醫療中心、'
+                        '傷病治療、寵物訓練、寵物協尋。\n'
+                        '🔧 可先進入商品管理。要實際測試購買與醫療，'
+                        '請先啟用自己名下的角色。',
+                        view=StaffPetPreviewView(i)
+                    )
+                return await i.edit_original_response(
+                    content='請先啟用自己的角色。'
+                )
+
+            await i.edit_original_response(
+                content='🐾 請選擇角色。',
+                view=CharacterSelect(i, rows)
+            )
+        except Exception:
+            LOG.exception('寵物中心首次介面載入失敗')
+            await i.edit_original_response(content='⚠️ 寵物中心暫時無法開啟，請管理員查看 Render Logs 的「寵物中心首次介面載入失敗」。', view=None)
 
     @tasks.loop(hours=1)
     async def worker(self):
         try:
-            with get_connection() as db:
-                exists = db.execute(
-                    """SELECT 1 FROM sqlite_master
-                    WHERE type='table' AND name='rp_pets_v1'"""
-                ).fetchone()
+            def load_guild_ids():
+                with get_connection() as db:
+                    exists = db.execute(
+                        """SELECT 1 FROM sqlite_master
+                        WHERE type='table' AND name='rp_pets_v1'"""
+                    ).fetchone()
+                    return ([r[0] for r in db.execute(
+                        'SELECT DISTINCT guild_id FROM rp_pets_v1'
+                    )] if exists else [])
 
-                gids = (
-                    [
-                        r[0] for r in db.execute(
-                            'SELECT DISTINCT guild_id FROM rp_pets_v1'
-                        )
-                    ]
-                    if exists else []
-                )
+            gids = await asyncio.to_thread(load_guild_ids)
 
             for gid in gids:
                 if not is_open(gid):
@@ -2934,15 +2939,15 @@ class PetCenter(commands.Cog):
                     behaviour.daily_equipment, gid
                 )
 
-                with get_connection() as db:
-                    ids = [
-                        int(r[0])
-                        for r in db.execute(
+                def load_pet_ids():
+                    with get_connection() as db:
+                        return [int(r[0]) for r in db.execute(
                             """SELECT id FROM rp_pets_v1
                             WHERE guild_id=? AND state!='deceased'""",
                             (str(gid),)
-                        )
-                    ]
+                        )]
+
+                ids = await asyncio.to_thread(load_pet_ids)
 
                 for pid in ids:
                     await asyncio.to_thread(
