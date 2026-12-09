@@ -180,43 +180,30 @@ class B02Modal(discord.ui.Modal):
         await interaction.followup.send(msg,ephemeral=True)
 
 class B02Shop(commands.Cog):
-    group=app_commands.Group(name='b02',description='B02 美妝保養管理',guild_only=True)
-    def __init__(self,bot): self.bot=bot
-    async def cog_load(self): await asyncio.to_thread(init_db)
+    """B02 商品自動同步，不額外註冊商城斜線指令。"""
+
+    def __init__(self, bot):
+        self.bot = bot
+
+    async def cog_load(self):
+        await asyncio.to_thread(init_db)
+
+    async def _publish_for_guild(self, guild):
+        try:
+            await asyncio.to_thread(seed_guild, guild.id)
+            LOG.info("B02 已同步商品：guild=%s，共 50 件", guild.id)
+        except Exception:
+            LOG.exception("B02 自動同步商品失敗：guild=%s", guild.id)
+
     @commands.Cog.listener()
     async def on_ready(self):
         for guild in self.bot.guilds:
-            try: await asyncio.to_thread(seed_guild,str(guild.id))
-            except Exception: LOG.exception('B02 V2 上架失敗，guild=%s',guild.id)
-    @group.command(name='上架',description='群主核對並上架 B02 全部 50 件商品')
-    async def publish(self,interaction:discord.Interaction):
-        if not interaction.guild or interaction.user.id!=interaction.guild.owner_id:
-            await interaction.response.send_message('僅限群主操作。',ephemeral=True);return
-        await interaction.response.defer(ephemeral=True)
-        try:
-            await asyncio.to_thread(seed_guild,interaction.guild_id)
-            message='✅ B02 已上架 50 件正式商品，限定款庫存預設 0。'
-        except Exception:
-            LOG.exception('B02 上架失敗');message='⚠️ 上架失敗，請查看 Render Logs。'
-        await interaction.followup.send(message,ephemeral=True)
-    @group.command(name='查詢',description='查看 B02 依價格排序的商品')
-    async def status(self,interaction:discord.Interaction,頁數:int=1):
-        await interaction.response.defer(ephemeral=True)
-        try: content,_,_=await asyncio.to_thread(get_catalog,interaction.guild_id,max(0,頁數-1))
-        except Exception:
-            LOG.exception('B02 查詢失敗');content='⚠️ 查詢失敗，請查看 Render Logs。'
-        await interaction.followup.send(content[:1900],ephemeral=True)
-    @group.command(name='庫存',description='群主設定 B02 限定商品庫存')
-    @app_commands.describe(商品代碼='BM-030、BM-040、BM-047、BM-049',數量='目前可販售數量')
-    async def stock(self,interaction:discord.Interaction,商品代碼:str,數量:int):
-        if not interaction.guild or interaction.user.id!=interaction.guild.owner_id:
-            await interaction.response.send_message('僅限群主操作。',ephemeral=True);return
-        await interaction.response.defer(ephemeral=True)
-        try:
-            await asyncio.to_thread(set_limited_stock,interaction.guild_id,商品代碼,數量)
-            message=f'✅ {商品代碼.upper()} 庫存已設定為 {數量}。'
-        except ValueError as exc: message=f'⚠️ {exc}'
-        except Exception: LOG.exception('B02 庫存修改失敗');message='⚠️ 更新失敗，請查看 Render Logs。'
-        await interaction.followup.send(message,ephemeral=True)
+            await self._publish_for_guild(guild)
 
-async def setup(bot): await bot.add_cog(B02Shop(bot))
+    @commands.Cog.listener()
+    async def on_guild_join(self, guild):
+        await self._publish_for_guild(guild)
+
+
+async def setup(bot):
+    await bot.add_cog(B02Shop(bot))
