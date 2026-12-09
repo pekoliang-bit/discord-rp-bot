@@ -169,6 +169,13 @@ async def intercept_registration(interaction, *, kind, name, source_message, own
     """建立角色前執行。傳回修正後文字；有疑問則送出補正通知並中斷。"""
     result=match_legacy(interaction.guild_id,source_message.content or '')
     if result is None:
+        # 已登記舊單範本時，不允許來源格式完全無法辨識卻默默略過對照。
+        defined = templates(interaction.guild_id)
+        if defined:
+            source_fields = fields_from_text(source_message.content or '')
+            clear_modern = sum(1 for k in source_fields if normalize_target(k) is not None) >= 3
+            if not clear_modern:
+                raise ValueError('角色單無法辨識為已登記舊版範本或新版格式；請管理員確認範本欄位，避免錯誤登記。')
         return source_message.content or ''
     row,mapping,missing=result
     converted=render_sheet(source_message.content or '',mapping)
