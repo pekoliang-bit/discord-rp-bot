@@ -633,24 +633,46 @@ class RPBot(commands.Bot):
         self.hidden_legacy = []
         self.command_report = {}
 
-    def dispatch(self,event,*args,**kwargs):
-        # Prevent message, raw reaction and guild event listeners from affecting
-        # an unopened guild. Command interactions are gated separately above.
-        if event not in ('interaction','ready','connect','disconnect','resumed') and args:
-            origin=args[0]
-            guild=getattr(origin,'guild',None)
-            guild_id=getattr(guild,'id',None) or getattr(origin,'guild_id',None)
-            if guild_id is not None and not is_open(guild_id):
-                # 關服期間僅放行明確 @bot 並回覆原通知的舊人設單補正。
-                # 其餘訊息與事件仍依既有開群門檻阻擋；角色建立本身不豁免審核。
-                if event == 'message' and getattr(origin,'reference',None) is not None:
-                    bot_user = self.user
-                    if bot_user is not None and bot_user.id in {
-                        m.id for m in getattr(origin,'mentions',())
-                    }:
-                        return super().dispatch(event,*args,**kwargs)
-                return
-        return super().dispatch(event,*args,**kwargs)
+    def dispatch(self, event, *args, **kwargs):
+        """Never perform remote Turso I/O synchronously on Discord's event loop.
+
+        Closed-guild event filtering is preserved, but its database lookup is
+        performed asynchronously. Interactions/ready/connect events must be
+        delivered immediately; their launch permissions are checked elsewhere.
+        """
+        passthrough = ('interaction', 'ready', 'connect', 'disconnect', 'resumed')
+        if event in passthrough or not args:
+            return super().dispatch(event, *args, **kwargs)
+
+        origin = args[0]
+        guild = getattr(origin, 'guild', None)
+        guild_id = getattr(guild, 'id', None) or getattr(origin, 'guild_id', None)
+        if guild_id is None:
+            return super().dispatch(event, *args, **kwargs)
+
+        # Keep the legacy-sheet correction exception even while the guild is closed.
+        if event == 'message' and getattr(origin, 'reference', None) is not None:
+            bot_user = self.user
+            if bot_user is not None and bot_user.id in {
+                m.id for m in getattr(origin, 'mentions', ())
+            }:
+                return super().dispatch(event, *args, **kwargs)
+
+        async def check_then_dispatch():
+            try:
+                opened = await asyncio.wait_for(
+                    asyncio.to_thread(is_open, guild_id), timeout=3.0
+                )
+            except Exception:
+                LOG.exception('伺服器事件開群狀態查詢失敗：event=%s guild=%s',
+                              event, guild_id)
+                return  # Fail closed, as in the original gate.
+            if opened:
+                super(RPBot, self).dispatch(event, *args, **kwargs)
+
+        # Scheduling (not awaiting) guarantees that a slow DB query cannot
+        # starve slash-command acknowledgements or component callbacks.
+        asyncio.create_task(check_then_dispatch())
 
     async def setup_hook(self):
         LOG.info(
