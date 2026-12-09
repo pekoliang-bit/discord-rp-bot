@@ -1026,7 +1026,7 @@ class CharacterItemSelect(discord.ui.Select):
                 self.category != 'mine' and get_category(character) != self.category
             ):
                 raise InvalidState("角色分類已更改，請重新查詢。")
-            embed = await asyncio.to_thread(make_character_embed, actor, character_id)
+            embed = await asyncio.to_thread(make_character_embed, actor, character_id, private=can_see_private(actor, character))
             await _edit_deferred_component(
                 interaction, content=None, embed=embed,
                 view=CharacterDetailView(actor, character_id, self.category, self.keyword, self.page),
@@ -1800,16 +1800,105 @@ class PanelSubView(discord.ui.View):
         back.callback=go_back;self.add_item(back)
     async def interaction_check(self,interaction):return await self.parent.interaction_check(interaction)
     async def show(self,interaction,mode,page=0):
+        if not interaction.response.is_done():
+            await interaction.response.defer()
         actor=Actor.from_interaction(interaction);cid=self.parent.character_id
-        if mode=='bag':text,last=_panel_inventory(actor,cid,page);title='🎒 背包'
-        elif mode=='relations':text,last=_panel_relationships(actor,cid,page);title='💕 關係'
-        elif mode=='awards':text=_panel_awards(actor,cid);last=0;title='🏆 成就與榮譽'
-        elif mode=='history':text,last=_panel_history(actor,cid,page);title='📜 歷史履歷'
-        elif mode in ('works','endorsement'):text,last=_panel_career(actor,cid,mode,page);title='🎬 已完成作品' if mode=='works' else '📣 代言紀錄'
-        else:text=_panel_routes(actor,cid);last=0;title='📖 官方角色攻略'
+        if mode=='bag':text,last=await asyncio.to_thread(_panel_inventory,actor,cid,page);title='🎒 背包'
+        elif mode=='relations':text,last=await asyncio.to_thread(_panel_relationships,actor,cid,page);title='💕 關係'
+        elif mode=='awards':text=await asyncio.to_thread(_panel_awards,actor,cid);last=0;title='🏆 成就與榮譽'
+        elif mode=='history':text,last=await asyncio.to_thread(_panel_history,actor,cid,page);title='📜 歷史履歷'
+        elif mode in ('works','endorsement'):text,last=await asyncio.to_thread(_panel_career,actor,cid,mode,page);title='🎬 已完成作品' if mode=='works' else '📣 代言紀錄'
+        else:text=await asyncio.to_thread(_panel_routes,actor,cid);last=0;title='📖 官方角色攻略'
         page=max(0,min(page,last));view=PanelSubView(self.parent,mode,page)
-        await interaction.response.edit_message(content=None,embed=_panel_embed(title,text),view=view)
+        if interaction.response.is_done():
+            await interaction.edit_original_response(content=None,embed=_panel_embed(title,text),view=view)
+        else:
+            await interaction.response.edit_message(content=None,embed=_panel_embed(title,text),view=view)
 
+
+class _CharacterSubmenu(discord.ui.View):
+    """不改動既有功能回呼；僅整合主面板入口。"""
+    def __init__(self, parent):
+        super().__init__(timeout=900)
+        self.parent = parent
+
+    async def interaction_check(self, interaction):
+        return await self.parent.interaction_check(interaction)
+
+    async def show(self, interaction):
+        raise NotImplementedError
+
+    @discord.ui.button(label='⬅️ 返回角色資料', style=discord.ButtonStyle.secondary, row=2)
+    async def back(self, interaction, button):
+        actor = Actor.from_interaction(interaction)
+        await interaction.response.edit_message(
+            content=None,
+            embed=make_character_embed(actor, self.parent.character_id,
+                private=self.parent.display_private, detail_page=self.parent.detail_page),
+            view=self.parent,
+        )
+
+
+class CharacterRelationMenu(_CharacterSubmenu):
+    async def show(self, interaction):
+        await interaction.response.defer()
+        actor = Actor.from_interaction(interaction)
+        text, _ = await asyncio.to_thread(_panel_relationships, actor, self.parent.character_id, 0)
+        await interaction.edit_original_response(
+            content=None, embed=_panel_embed('💕 關係', text), view=self)
+
+    @discord.ui.button(label='💕 關係紀錄', style=discord.ButtonStyle.primary, row=0)
+    async def relationship_records(self, interaction, button):
+        await PanelSubView(self.parent, 'relations').show(interaction, 'relations')
+
+    @discord.ui.button(label='📖 攻略', style=discord.ButtonStyle.secondary, row=0)
+    async def routes(self, interaction, button):
+        await PanelSubView(self.parent, 'routes').show(interaction, 'routes')
+
+
+class CharacterResumeMenu(_CharacterSubmenu):
+    async def show(self, interaction):
+        await interaction.response.edit_message(content=None,
+            embed=_panel_embed('📜 履歷', '請選擇歷史履歷、作品、代言或獲獎紀錄。'), view=self)
+
+    @discord.ui.button(label='📜 歷史經歷', style=discord.ButtonStyle.secondary, row=0)
+    async def history(self, interaction, button):
+        await PanelSubView(self.parent, 'history').show(interaction, 'history')
+
+    @discord.ui.button(label='🎬 作品', style=discord.ButtonStyle.secondary, row=0)
+    async def works(self, interaction, button):
+        await PanelSubView(self.parent, 'works').show(interaction, 'works')
+
+    @discord.ui.button(label='📣 代言', style=discord.ButtonStyle.secondary, row=0)
+    async def endorsement(self, interaction, button):
+        await PanelSubView(self.parent, 'endorsement').show(interaction, 'endorsement')
+
+    @discord.ui.button(label='🏆 獎項與成就', style=discord.ButtonStyle.secondary, row=1)
+    async def awards(self, interaction, button):
+        await PanelSubView(self.parent, 'awards').show(interaction, 'awards')
+
+
+class CharacterSettingsMenu(_CharacterSubmenu):
+    async def interaction_check(self, interaction):
+        if not await super().interaction_check(interaction):
+            return False
+        actor=Actor.from_interaction(interaction)
+        if not is_owner(actor, get_character(actor,self.parent.character_id)):
+            await interaction.response.send_message('這不是你可以管理的角色。',ephemeral=True)
+            return False
+        return True
+
+    async def show(self, interaction):
+        await interaction.response.edit_message(content=None,
+            embed=_panel_embed('⚙️ 角色設定', '角色修改與點數分配僅限有權限的角色持有人。'), view=self)
+
+    @discord.ui.button(label='📝 修改角色資料', style=discord.ButtonStyle.primary, row=0)
+    async def edit_character(self, interaction, button):
+        await self.parent.edit_request_button(interaction, button)
+
+    @discord.ui.button(label='🎯 點數分配', style=discord.ButtonStyle.primary, row=0)
+    async def points(self, interaction, button):
+        await self.parent.leaderboard_points_button(interaction, button)
 
 class PublicPanelView(discord.ui.View):
     """公開資料的次級頁面，關係已在主頁第二排；此類僅供舊版本相容。"""
@@ -2016,19 +2105,16 @@ class CharacterEditStartView(discord.ui.View):
 class CharacterDetailView(discord.ui.View):
     def __init__(self,actor,character_id,category,keyword,page):
         super().__init__(timeout=900)
-        self.actor=actor;self.character_id=int(character_id);self.category=category;self.keyword=keyword;self.page=page;self.detail_page=0;self.display_private=False
+        self.actor=actor;self.character_id=int(character_id);self.category=category;self.keyword=keyword;self.page=page;self.detail_page=0
         character=get_character(actor,character_id)
+        self.display_private=can_see_private(actor,character)
         self.is_own_character=is_owner(actor,character) and character['status']=='active'
-        self.private_button.disabled=not can_see_private(actor,character)
         if not self.is_own_character:self.inventory_button.disabled=True
         # 路人人氣功能移至「關係」子頁，不佔主面板規定的四排按鈕。
-        self.edit_request_button.disabled = not (self.is_own_character and get_category(character) in ('original','player_npc'))
+        self.settings_button.disabled = not (self.is_own_character and get_category(character) in ('original','player_npc'))
         # 官方 NPC 共同扮演不等於免費取得財務、背包或點數處置權。
         if get_category(character) == 'official_npc' and str(character['owner_id']) != str(actor.user_id):
             self.inventory_button.disabled = True
-        self.leaderboard_points_button.disabled = (
-            not self.is_own_character or get_category(character) == 'official_npc'
-        )
         self._sync_paging()
 
     def _sync_paging(self):
@@ -2040,49 +2126,57 @@ class CharacterDetailView(discord.ui.View):
         if actor.user_id!=self.actor.user_id or actor.guild_id!=self.actor.guild_id:
             await interaction.response.send_message('⛔ 這不是你的角色面板。',ephemeral=True);return False
         self.actor=actor;return True
-    @discord.ui.button(label='🌐 公開',style=discord.ButtonStyle.secondary,row=0)
     async def public_button(self,interaction,button):
         self.detail_page=0;self.display_private=False
         self._sync_paging()
         await interaction.response.edit_message(content=None,embed=make_character_embed(self.actor,self.character_id,detail_page=self.detail_page),view=self)
-    @discord.ui.button(label='🔒 私人',style=discord.ButtonStyle.primary,row=0)
     async def private_button(self,interaction,button):
         self.detail_page=0;self.display_private=True
         self._sync_paging()
         await interaction.response.edit_message(content=None,embed=make_character_embed(self.actor,self.character_id,private=True,detail_page=self.detail_page),view=self)
-    @discord.ui.button(label='💰 資產',style=discord.ButtonStyle.secondary,row=0)
+    @discord.ui.button(label='💰 財產',style=discord.ButtonStyle.secondary,row=0)
     async def asset_detail_button(self,interaction,button):
+        await interaction.response.defer()
         self.detail_page = 2
         self._sync_paging()
-        await interaction.response.edit_message(content=None,embed=make_character_embed(self.actor,self.character_id,private=self.display_private,detail_page=2),view=self)
-    @discord.ui.button(label='🎒 背包',style=discord.ButtonStyle.primary,row=1)
+        await interaction.edit_original_response(content=None,embed=await asyncio.to_thread(make_character_embed,self.actor,self.character_id,private=self.display_private,detail_page=2),view=self)
+    @discord.ui.button(label='🎒 背包',style=discord.ButtonStyle.primary,row=0)
     async def inventory_button(self,interaction,button):
         require_inventory_owner(self.actor,self.character_id)
         await PanelSubView(self,'bag').show(interaction,'bag')
-    @discord.ui.button(label='◀️',style=discord.ButtonStyle.secondary,row=3)
+    @discord.ui.button(label='◀️',style=discord.ButtonStyle.secondary,row=2)
     async def previous_detail_page(self,interaction,button):
+        await interaction.response.defer()
         self.detail_page = max(0, self.detail_page - 1)
         self._sync_paging()
-        await interaction.response.edit_message(content=None,embed=make_character_embed(self.actor,self.character_id,private=self.display_private,detail_page=self.detail_page),view=self)
+        await interaction.edit_original_response(content=None,embed=await asyncio.to_thread(make_character_embed,self.actor,self.character_id,private=self.display_private,detail_page=self.detail_page),view=self)
 
-    @discord.ui.button(label='▶️',style=discord.ButtonStyle.secondary,row=3)
+    @discord.ui.button(label='▶️',style=discord.ButtonStyle.secondary,row=2)
     async def next_detail_page(self,interaction,button):
+        await interaction.response.defer()
         self.detail_page = min(_character_detail_max_page(self.actor, self.character_id, private=self.display_private), self.detail_page + 1)
         self._sync_paging()
-        await interaction.response.edit_message(content=None,embed=make_character_embed(self.actor,self.character_id,private=self.display_private,detail_page=self.detail_page),view=self)
+        await interaction.edit_original_response(content=None,embed=await asyncio.to_thread(make_character_embed,self.actor,self.character_id,private=self.display_private,detail_page=self.detail_page),view=self)
 
-    @discord.ui.button(label='📖 攻略',style=discord.ButtonStyle.secondary,row=0)
     async def guides_button(self,interaction,button):
         await PanelSubView(self,'routes').show(interaction,'routes')
     @discord.ui.button(label='💕 關係',style=discord.ButtonStyle.secondary,row=0)
     async def relationship_button(self,interaction,button):
-        await PanelSubView(self,'relations').show(interaction,'relations')
-    @discord.ui.button(label='🏆 成就榮譽',style=discord.ButtonStyle.secondary,row=1)
+        await CharacterRelationMenu(self).show(interaction)
     async def awards_button(self,interaction,button):
         await PanelSubView(self,'awards').show(interaction,'awards')
-    @discord.ui.button(label='📜 歷史履歷',style=discord.ButtonStyle.secondary,row=1)
     async def historical_records(self,interaction,button):
         await PanelSubView(self,'history').show(interaction,'history')
+
+    @discord.ui.button(label='📜 履歷',style=discord.ButtonStyle.secondary,row=0)
+    async def resume_button(self, interaction, button):
+        await CharacterResumeMenu(self).show(interaction)
+
+    @discord.ui.button(label='⚙️ 角色設定',style=discord.ButtonStyle.secondary,row=1)
+    async def settings_button(self, interaction, button):
+        if not self.is_own_character:
+            return await interaction.response.send_message('只有角色持有人可以管理角色設定。', ephemeral=True)
+        await CharacterSettingsMenu(self).show(interaction)
 
     @discord.ui.button(label='🐾 寵物相關',style=discord.ButtonStyle.secondary,row=1)
     async def pets_button(self,interaction,button):
@@ -2099,7 +2193,6 @@ class CharacterDetailView(discord.ui.View):
         view.refresh_buttons()
         return view
 
-    @discord.ui.button(label='📝 修改角色資料',style=discord.ButtonStyle.primary,row=1)
     async def edit_request_button(self,interaction,button):
         try:
             character = get_character(Actor.from_interaction(interaction), self.character_id)
@@ -2128,7 +2221,6 @@ class CharacterDetailView(discord.ui.View):
             )
         except (ValueError, sqlite3.Error, PermissionDenied, InvalidState) as exc:
             await interaction.response.send_message(f'⚠️ {exc}', ephemeral=True)
-    @discord.ui.button(label='🎯 點數分配',style=discord.ButtonStyle.primary,row=2)
     async def leaderboard_points_button(self,interaction,button):
         if not self.is_own_character:
             await interaction.response.send_message('只有已啟用角色的持有人可以分配點數。',ephemeral=True)
@@ -2140,7 +2232,7 @@ class CharacterDetailView(discord.ui.View):
             if not interaction.response.is_done():
                 await interaction.response.send_message(f'⚠️ 點數面板暫時無法開啟：{exc}',ephemeral=True)
 
-    @discord.ui.button(label='⬅️ 返回',style=discord.ButtonStyle.secondary,row=3)
+    @discord.ui.button(label='⬅️ 返回',style=discord.ButtonStyle.secondary,row=2)
     async def back(self,interaction,button):
         result=find_characters(self.actor,self.category,self.keyword,self.page)
         await interaction.response.edit_message(content=category_text(self.category,result,self.keyword),embed=None,view=CharacterListView(self.actor,self.category,self.keyword,result['page']))
@@ -2198,7 +2290,7 @@ class CharacterView(commands.Cog):
                         raise InvalidState("有多位角色使用相同名稱，請改用角色編號。")
                     character = allowed[0]
                     cid = int(character["id"])
-                    return character, cid, make_character_embed(actor, cid)
+                    return character, cid, make_character_embed(actor, cid, private=can_see_private(actor, character))
 
                 character, cid, embed = await asyncio.to_thread(load_character)
                 await interaction.edit_original_response(
