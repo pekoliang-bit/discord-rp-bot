@@ -1124,6 +1124,12 @@ def buy(
             quantity,
         )
 
+        # 發票必須與實際扣款在同一資料庫交易中寫入。
+        if due >= 1:
+            from core.invoice_v1 import issue_invoice
+            issue_invoice(conn, actor.guild_id, character_id,
+                          'official_shop', key, int(due))
+
         if saved_money > 0:
             return (
                 f"🛍️ 購買成功："
