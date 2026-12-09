@@ -342,7 +342,25 @@ def official_missing_fields(text):
         if '代表色碼' not in missing:missing.insert(0,'代表色碼')
     return missing
 
-async def finish_official_npc_import(i,channel,message,owner_id,overrides=None):
+def validate_official_registration_sheet(text: str) -> dict:
+    """兩條官方 NPC 入口共用同一份欄位驗證，不建立半成品角色。"""
+    from modules.official_npc_channels import require_faction
+    from modules.character_numbering import normalize_birthday
+    require_faction(text)
+    _name, fields, custom = parse_text(text)
+    if custom:
+        raise ValueError('官方 NPC 仍有待填欄位：' + '、'.join(custom)[:350])
+    raw_birthday = fields.get('生日（月／日）') or fields.get('生日') or fields.get('出生月日') or ''
+    normalized = normalize_birthday(str(raw_birthday))
+    if not normalized:
+        raise ValueError('官方 NPC 必須填寫有效生日（月／日），例如 04/18。')
+    color = str(fields.get('代表色碼') or fields.get('色碼') or '').strip()
+    if not re.fullmatch(r'#[0-9A-Fa-f]{6}', color):
+        raise ValueError('官方 NPC 必須填寫代表色碼 #RRGGBB，例如 #AABBCC。')
+    return {'name': _name, 'fields': fields, 'birthday': f'{normalized[:2]}/{normalized[2:]}', 'color_hex': color.upper()}
+
+
+async def finish_official_npc_import(i,channel,message,owner_id,overrides=None,*,sheet_text_override=None):
     """官方 NPC 不走玩家 NPC 的雙審；補完欄位後立即正式登記。"""
     from modules.character_sheet_registration import initialize as links_init, register_sheet
     kind='official_npc'
@@ -352,23 +370,14 @@ async def finish_official_npc_import(i,channel,message,owner_id,overrides=None):
     ensure_npc_owner(i.guild,member,kind)
     # 先驗證模板，避免無效名稱被登記；原始角色單的登記者與持有人分開。
     # 補填內容優先於原本的佔位文字；依欄位建立完整的新角色單。
-    original_name, original_fields, original_custom = parse_text(message.content)
+    original_name, original_fields, original_custom = parse_text(sheet_text_override if sheet_text_override is not None else message.content)
     resolved_fields = dict(original_fields)
     resolved_fields.update(overrides)
     sheet_text = '\n'.join(f'{key}：{value}' for key,value in resolved_fields.items())
     name,fields,custom=parse_text(sheet_text)
-    from modules.official_npc_channels import require_faction
-    require_faction(sheet_text)
-    if custom:
-        raise ValueError('尚有未完成欄位：' + '、'.join(custom)[:400])
-    from modules.character_numbering import normalize_birthday
-    birthday_raw=fields.get('生日（月／日）') or fields.get('生日') or ''
-    normalized=normalize_birthday(str(birthday_raw))
-    if not normalized:
-        raise ValueError('生日需填寫有效的月／日，例如 04/18。')
-    color=str(fields.get('代表色碼') or fields.get('色碼') or '').strip()
-    if not re.fullmatch(r'#[0-9a-fA-F]{6}', color):
-        raise ValueError('代表色碼須填 #RRGGBB，例如 #AABBCC。')
+    validated = validate_official_registration_sheet(sheet_text)
+    normalized = validated['birthday'].replace('/', '')
+    color = validated['color_hex']
     links_init()
     with transaction() as db:
         init(db)
@@ -394,6 +403,7 @@ async def finish_official_npc_import(i,channel,message,owner_id,overrides=None):
             settings['portrait_url'] = photo
         settings['birthday']=f'{normalized[:2]}/{normalized[2:]}'
         settings['theme_color']=color.upper()
+        settings['color_hex']=color.upper()
         db.execute('UPDATE characters SET settings_json=? WHERE guild_id=? AND id=?',
             (json.dumps(settings,ensure_ascii=False),str(i.guild_id),new_id))
     apply_official_sheet_attributes(i.guild_id, new_id, sheet_text)
@@ -499,8 +509,19 @@ class ImportNPCModal(discord.ui.Modal, title='匯入 NPC 人設訊息'):
             kind=self.npc_kind
             # 只有官方 NPC 需要檢查實際持有人；玩家 NPC 在認領時才建立持有人關聯。
             if kind=='official_npc':
+                from modules.legacy_sheet_mapping import intercept_registration
+                # 對照舊版欄位；有未解欄位便進入補正佇列，不得繞過。
+                mapped_text = await intercept_registration(
+                    i, kind='official_npc', name='待確認官方角色',
+                    source_message=message, owner_id=self.character_owner_id)
+                # 此入口的補正完成會使用 do_register 共用正式登記程序。
+                if mapped_text != message.content:
+                    from types import SimpleNamespace
+                    shadow = SimpleNamespace(content=mapped_text)
+                else:
+                    shadow = message
                 # 不完整的官方 NPC 先補填，避免直接建立空白啟用角色。
-                missing=official_missing_fields(message.content)
+                missing=official_missing_fields(shadow.content)
                 if missing:
                     return await i.response.send_message(
                         '📋 官方 NPC 匯入檢查：以下欄位尚未填妥：\n'
@@ -508,7 +529,9 @@ class ImportNPCModal(discord.ui.Modal, title='匯入 NPC 人設訊息'):
                         + '\n請點擊「補填缺漏資料」。全部填妥後直接完成登記，不需再送雙審。',
                         view=OfficialMissingView(i,channel,message,self.character_owner_id,missing),
                         ephemeral=True)
-                return await finish_official_npc_import(i,channel,message,self.character_owner_id)
+                return await finish_official_npc_import(
+                    i, channel, message, self.character_owner_id,
+                    sheet_text_override=mapped_text)
             template_id,name,count=import_template(
                 i.guild_id,message.id,channel.id,message.content,kind,
                 preferred_owner=None,registered_by=i.user.id,
