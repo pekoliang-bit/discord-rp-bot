@@ -338,22 +338,6 @@ class FashionB01(commands.Cog):
         self.bot=bot
         self.initialized=False
 
-    @app_commands.command(name="b01限定庫存", description="群主管理 B01 四件限定服飾的現有庫存")
-    @app_commands.describe(商品代碼="例如 FS-034",庫存="設定目前剩餘可售件數，0 表示售罄")
-    async def limited_stock(self, interaction:discord.Interaction, 商品代碼:str, 庫存:int):
-        try:
-            require_admin(Actor.from_interaction(interaction))
-        except Exception:
-            await interaction.response.send_message("⛔ 需要商城管理權限。",ephemeral=True)
-            return
-        await interaction.response.defer(ephemeral=True)
-        try:
-            await asyncio.to_thread(set_limited_stock, interaction.guild_id, 商品代碼.strip().upper(),庫存)
-            await interaction.followup.send(f"✅ {商品代碼.upper()} 限定庫存已設為 {庫存} 件。",ephemeral=True)
-        except Exception as exc:
-            LOG.exception("B01 設定限定庫存失敗")
-            await interaction.followup.send(f"⚠️ {exc}",ephemeral=True)
-
     @commands.Cog.listener()
     async def on_ready(self):
         if self.initialized:
