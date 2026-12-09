@@ -344,8 +344,8 @@ def gift(
     if sender_id == recipient_id:
         raise ValueError("不可贈送給相同角色。")
 
-    if not 1 <= quantity <= 10000:
-        raise ValueError("贈送數量不合法。")
+    if not 1 <= quantity <= 30:
+        raise ValueError("每次贈送數量必須介於 1～30 件；沒有每日贈送總量限制。")
 
     with transaction() as conn:
         shop.require_character(
