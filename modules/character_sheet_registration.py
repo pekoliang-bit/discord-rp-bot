@@ -739,6 +739,10 @@ async def do_register(
             member = await interaction.guild.fetch_member(true_owner)
         ensure_npc_owner(interaction.guild, member, kind)
 
+    if kind == 'official_npc':
+        from modules.official_npc_channels import require_faction
+        require_faction(message.content or '')
+
     new_id = register_sheet(
         interaction.guild_id,
         interaction.user.id,
@@ -753,6 +757,19 @@ async def do_register(
         birthday=explicit_sheet_birthday(message.content or ""),
         authorized_admin=is_admin,
     )
+
+    if kind == 'official_npc':
+        from modules.npc_history_v23 import apply_official_sheet_attributes, _sheet_photo
+        apply_official_sheet_attributes(interaction.guild_id, new_id, message.content or '')
+        photo = _sheet_photo(message)
+        if photo:
+            with transaction() as db:
+                row = db.execute('SELECT settings_json FROM characters WHERE guild_id=? AND id=?',
+                    (str(interaction.guild_id), new_id)).fetchone()
+                settings = json.loads((row['settings_json'] if row else '{}') or '{}')
+                settings.setdefault('portrait_url', photo)
+                db.execute('UPDATE characters SET settings_json=? WHERE guild_id=? AND id=?',
+                    (json.dumps(settings, ensure_ascii=False), str(interaction.guild_id), new_id))
 
     # 官方 NPC 的群主登記已是正式授權；玩家 NPC 只能申請後啟用。
     if kind == "official_npc":
@@ -770,6 +787,15 @@ async def do_register(
         )
         if forum is None:
             LOG.warning('官方角色 %s 論壇建立提醒：%s', new_id, channel_notice)
+        # 即使論壇暫時建立失敗，通知仍留在佇列，等補建成功再投遞。
+        try:
+            from modules.notifications import queue_notification
+            queue_notification(interaction.guild_id, 'private', 'role',
+                f'🎭 官方角色「{name}」已登記完成，身分證字號請至 /查看 確認。',
+                character_id=new_id,
+                dedupe_key=f'official-npc-register:{interaction.guild_id}:{new_id}')
+        except Exception:
+            LOG.exception('官方 NPC 通知入列失敗：%s', new_id)
     return (
         new_id,
         true_owner,
