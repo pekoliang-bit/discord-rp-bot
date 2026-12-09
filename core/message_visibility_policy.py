@@ -5,6 +5,7 @@ Discord ephemeral 訊息不能事後轉成公開訊息，私密資訊仍須專�
 """
 from __future__ import annotations
 
+import asyncio
 import functools
 import logging
 import sqlite3
@@ -98,27 +99,45 @@ def install():
 
     @functools.wraps(original)
     async def guarded_send(self, content=None, *args, **kwargs):
-        interaction=getattr(self, '_parent', None)
-        if interaction is not None and kwargs.get('ephemeral') is True:
+        interaction = getattr(self, '_parent', None)
+        # Do not query Turso for private/management messages, views or modals.
+        # Query only for the safe public-first-response whitelist.
+        if (interaction is None or kwargs.get('ephemeral') is not True or
+                not _safe_initial_public(interaction, content, kwargs)):
+            return await original(self, content, *args, **kwargs)
+
+        try:
+            mode = await asyncio.wait_for(
+                asyncio.to_thread(get_mode, getattr(interaction, 'guild_id', None)),
+                timeout=1.5,
+            )
+        except Exception:
+            LOG.exception('訊息可見性設定讀取失敗／逾時：保留私密回覆')
+            return await original(self, content, *args, **kwargs)
+
+        if mode != 'public':
+            return await original(self, content, *args, **kwargs)
+
+        public_kwargs = dict(kwargs, ephemeral=False)
+        response = await original(self, content, *args, **public_kwargs)
+
+        def record_public_audit():
+            with get_connection() as db:
+                db.execute("""INSERT INTO discord_message_visibility_audit
+                  (guild_id,user_id,command_name,channel_id,action)
+                  VALUES (?,?,?,?,?)""", (
+                    str(interaction.guild_id), str(interaction.user.id),
+                    str(interaction.command.name), str(interaction.channel_id),
+                    'public_initial'))
+
+        async def record_public_audit_safe():
             try:
-                mode=get_mode(getattr(interaction,'guild_id',None))
-                if mode == 'public' and _safe_initial_public(interaction,content,kwargs):
-                    kwargs['ephemeral']=False
-                    response=await original(self,content,*args,**kwargs)
-                    # Metadata only; never store raw private content.
-                    try:
-                        with get_connection() as db:
-                            db.execute("""INSERT INTO discord_message_visibility_audit
-                              (guild_id,user_id,command_name,channel_id,action)
-                              VALUES (?,?,?,?,?)""", (
-                                  str(interaction.guild_id),str(interaction.user.id),
-                                  str(interaction.command.name), str(interaction.channel_id), 'public_initial'))
-                    except Exception:
-                        LOG.exception('記錄公開指令元資料失敗（訊息已送出）')
-                    return response
+                await asyncio.to_thread(record_public_audit)
             except Exception:
-                LOG.exception('訊息可見性防護失敗：沿用原本私密設定')
-        return await original(self,content,*args,**kwargs)
+                LOG.exception('記錄公開指令元資料失敗（訊息已送出）')
+
+        asyncio.create_task(record_public_audit_safe())
+        return response
 
     discord.InteractionResponse.send_message=guarded_send
     discord.InteractionResponse._rp_visibility_installed=True
