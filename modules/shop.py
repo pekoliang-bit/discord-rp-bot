@@ -951,10 +951,15 @@ def buy(
     quantity,
     request_key,
 ):
-    if not 1 <= quantity <= 10000:
-        raise ValueError(
-            "每次購買數量必須介於1至10000。"
-        )
+    # B01 V2 unlimited quantity is validated against wallet/stock inside the
+    # purchase transaction; B02~B10 retain their existing quantity policy.
+    if not isinstance(quantity, int) or quantity < 1:
+        raise ValueError("購買數量必須是正整數。")
+    if quantity > 10000:
+        with get_connection() as read_conn:
+            candidate = get_product(read_conn, actor.guild_id, product_id)
+            if get_product_store_code(candidate) != "B01":
+                raise ValueError("此商店每次購買數量必須介於1至10000。")
 
     with transaction() as conn:
         require_character(
@@ -1673,7 +1678,7 @@ class ShopActionModal(discord.ui.Modal):
             self.quantity = discord.ui.TextInput(
                 label="贈送數量（1～30）" if kind == "gift" else "數量",
                 default="1",
-                max_length=8,
+                max_length=20 if kind == "buy" else 8,
             )
             self.add_item(self.quantity)
 
@@ -1709,8 +1714,13 @@ class ShopActionModal(discord.ui.Modal):
                     str(self.quantity.value)
                 )
 
-                if not 1 <= quantity <= (30 if self.kind == "gift" else 10000):
+                if quantity < 1 or (self.kind == "gift" and quantity > 30):
                     raise ValueError()
+                if self.kind == "buy" and quantity > 10000:
+                    with get_connection() as read_conn:
+                        candidate = get_product(read_conn, interaction.guild_id, product_id)
+                        if get_product_store_code(candidate) != "B01":
+                            raise ValueError()
 
             if self.kind == "gift":
                 recipient_id = int(
