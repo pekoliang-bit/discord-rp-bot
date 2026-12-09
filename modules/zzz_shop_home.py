@@ -1301,42 +1301,21 @@ class StorePicker(discord.ui.Select):
             row=0,
         )
 
-    async def callback(
-        self,
-        interaction: discord.Interaction,
-    ):
+    async def callback(self, interaction: discord.Interaction):
         if self.values[0] == "none":
-            await interaction.response.send_message(
-                "目前沒有商城內商店。", ephemeral=True
-            )
+            await interaction.response.send_message("目前沒有商城內商店。", ephemeral=True)
             return
-        actor = Actor.from_interaction(
-            interaction
-        )
-
+        await interaction.response.defer(ephemeral=True)
+        actor = Actor.from_interaction(interaction)
         try:
-            content, view = make_store_screen(
-                actor,
-                self.menu.character_id,
-                self.values[0],
-                0,
-            )
-
-            await interaction.response.edit_message(
-                content=content,
-                view=view,
-            )
-
-        except (
-            ValueError,
-            PermissionDenied,
-            InvalidState,
-            sqlite3.Error,
-        ) as exc:
-            await interaction.response.send_message(
-                f"⚠️ {exc}",
-                ephemeral=True,
-            )
+            content, view = await asyncio.to_thread(
+                make_store_screen, actor, self.menu.character_id, self.values[0], 0)
+            await interaction.edit_original_response(content=content, view=view)
+        except (ValueError, PermissionDenied, InvalidState, sqlite3.Error) as exc:
+            await interaction.followup.send(f"⚠️ {exc}", ephemeral=True)
+        except Exception:
+            LOG.exception("商城店鋪頁面載入失敗")
+            await interaction.followup.send("⚠️ 店鋪載入失敗，請查看 Render Logs。", ephemeral=True)
 
 
 # ==========================================
