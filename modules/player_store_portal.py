@@ -401,9 +401,11 @@ class ShopHubView(ShopHome):
         async def switch_callback(i):
             from modules.shop import ShopCharacterPicker,_shop_owned_characters
             actor=Actor.from_interaction(i)
-            choices=_shop_owned_characters(actor)
-            if not choices:return await _error(i,'沒有已啟用角色。')
-            await i.response.edit_message(content='請選擇本次購物角色：',view=ShopCharacterPicker(i,choices))
+            await i.response.defer(ephemeral=True)
+            import asyncio
+            choices=await asyncio.to_thread(_shop_owned_characters,actor)
+            if not choices:return await i.followup.send('沒有已啟用角色。',ephemeral=True)
+            await i.edit_original_response(content='請選擇本次購物角色：',view=ShopCharacterPicker(i,choices))
         async def personal_callback(i):
             await show_store_list(i,self.character_id)
         switch.callback=switch_callback;personal.callback=personal_callback
