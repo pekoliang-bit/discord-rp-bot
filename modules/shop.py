@@ -1568,7 +1568,7 @@ def catalog(
             sql += " AND category=?"
             params.append(category.strip())
 
-        sql += " ORDER BY id LIMIT 25"
+        sql += " ORDER BY price ASC, id ASC LIMIT 25"
 
         rows = conn.execute(
             sql,
