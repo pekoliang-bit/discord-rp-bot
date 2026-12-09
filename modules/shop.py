@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import sqlite3
 from datetime import datetime, timezone
@@ -1903,22 +1904,30 @@ def _shop_owned_characters(actor):
 
 
 async def _open_shop_for_character(interaction, character_id, black=False, category=""):
-    from modules.zzz_shop_home import home_text, make_store_screen
-    from modules.player_store_portal import ShopHubView
-    actor = Actor.from_interaction(interaction)
-    with get_connection() as conn:
-        require_character(conn, actor, character_id)
-        black_allowed = has_black_access(conn, interaction.guild_id, character_id)
-    code = "B10" if black else str(category or "").strip().upper()
-    if code and code in {f"B{x:02}" for x in range(1, 11)}:
-        content, view = make_store_screen(actor, character_id, code, 0)
-    else:
-        content = home_text(character_id, interaction.guild_id, black_allowed)
-        view = ShopHubView(interaction.user.id, character_id, interaction.guild_id)
-    if interaction.response.is_done():
-        await interaction.followup.send(content, view=view, ephemeral=True)
-    else:
-        await interaction.response.send_message(content, view=view, ephemeral=True)
+    """先回應 Discord，再於執行緒處理 Turso 與各商店頁面。"""
+    if not interaction.response.is_done():
+        await interaction.response.defer(ephemeral=True, thinking=True)
+
+    def build():
+        from modules.zzz_shop_home import home_text, make_store_screen
+        from modules.player_store_portal import ShopHubView
+        actor = Actor.from_interaction(interaction)
+        with get_connection() as conn:
+            require_character(conn, actor, character_id)
+            black_allowed = has_black_access(conn, interaction.guild_id, character_id)
+        code = "B10" if black else str(category or "").strip().upper()
+        if code and code in {f"B{x:02}" for x in range(1, 11)}:
+            return make_store_screen(actor, character_id, code, 0)
+        return (home_text(character_id, interaction.guild_id, black_allowed),
+                ShopHubView(interaction.user.id, character_id, interaction.guild_id))
+
+    try:
+        content, view = await asyncio.to_thread(build)
+    except Exception:
+        logging.getLogger(__name__).exception("商城載入失敗，角色=%s", character_id)
+        await interaction.followup.send("⚠️ 商城載入失敗，請查看 Render Logs 的「商城載入失敗」。", ephemeral=True)
+        return
+    await interaction.followup.send(content, view=view, ephemeral=True)
 
 
 async def _hub(interaction, character_id, *, edit=False):
@@ -1948,19 +1957,14 @@ class ShopCharacterSelect(discord.ui.Select):
 
     async def callback(self, interaction):
         view = self.parent_view
+        if not interaction.response.is_done():
+            await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             cid = int(self.values[0])
-            actor = Actor.from_interaction(interaction)
-            with get_connection() as conn:
-                require_character(conn, actor, cid)
-            # 編輯本次選角訊息，不修改其他指令的角色選擇。
-            await interaction.response.defer(ephemeral=True)
             await _open_shop_for_character(interaction, cid, view.black, view.category)
-        except (ValueError, InvalidState, PermissionDenied, sqlite3.Error) as exc:
-            if interaction.response.is_done():
-                await interaction.followup.send(f"⚠️ {exc}", ephemeral=True)
-            else:
-                await interaction.response.send_message(f"⚠️ {exc}", ephemeral=True)
+        except Exception:
+            logging.getLogger(__name__).exception("商城角色選擇失敗")
+            await interaction.followup.send("⚠️ 開啟商店失敗，請查看 Render Logs。", ephemeral=True)
 
 
 class ShopCharacterPicker(discord.ui.View):
@@ -2059,22 +2063,23 @@ class Shop(commands.Cog):
     @app_commands.command(name="商城", description="選擇本人角色，進入官方或玩家商鋪")
     @app_commands.guild_only()
     async def shop(self, interaction: discord.Interaction):
+        # 此處原本先查 Turso 再回應 Discord，資料庫延遲會導致「未受回應」。
+        await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             actor = Actor.from_interaction(interaction)
-            characters = _shop_owned_characters(actor)
+            characters = await asyncio.to_thread(_shop_owned_characters, actor)
             if not characters:
-                return await interaction.response.send_message(
+                await interaction.followup.send(
                     "⚠️ 沒有已啟用的角色，請先完成創角與審核。", ephemeral=True)
+                return
             view = ShopCharacterPicker(interaction, characters)
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "🛍️ 請選擇本次購物角色：", view=view, ephemeral=True)
-            try:
-                from modules.task_event_bridge import record_successful_command_interaction
-                record_successful_command_interaction(interaction,'商城')
-            except Exception:
-                pass
-        except (ValueError, InvalidState, PermissionDenied, sqlite3.Error) as exc:
-            await interaction.response.send_message(f"⚠️ {exc}",ephemeral=True)
+        except Exception:
+            logging.getLogger(__name__).exception("商城入口載入失敗")
+            await interaction.followup.send(
+                "⚠️ 商城入口讀取失敗，請查看 Render Logs 的「商城入口載入失敗」。",
+                ephemeral=True)
 
     @management.command(
         name="商城新增",
