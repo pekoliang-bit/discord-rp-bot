@@ -1,399 +1,151 @@
+"""Discord RP｜B05 演藝用品店 V2｜核准 50 件商品，自動上架。
 
-"""Discord RP｜B05 演藝用品店。
-
-功能：
-- 30 件演藝用品
-- 一次性消耗品
-- 使用後永久增加角色屬性
-- 群主批量上架
-- 查詢上架進度
-- 重複上架不新增相同商品
-- 沿用既有商城、銀行及背包
-
-指令：
-/b05 上架
-/b05 查詢
-
-不建立第二個 /商城 指令。
+重新啟動不重設限定庫存；舊版商品停售但保留原有背包和交易紀錄。
+沒有額外 /b05 上架指令。
 """
-
 from __future__ import annotations
 
 import asyncio
 import logging
-import sqlite3
 
-import discord
-from discord import app_commands
 from discord.ext import commands
 
-from core.database import transaction
+from core.database import transaction, get_connection
 from modules import shop
-
+from modules.zzzz_item_durability import init_durability_tables
 
 LOG = logging.getLogger(__name__)
+VERSION = "B05-V2-20261209"
+CATEGORY = "B05 演藝用品店"
+TABLE = "rp_b05_v2_skus"
+# (SKU, 商品名稱, 售價, 加成屬性, 每次加成, 每件使用次數, 是否限定)
+ITEMS = [('ST-001', '基礎台詞標註筆組', 1200, '演繹', 2, 2, False), ('ST-002', '舞台節奏練習卡', 1600, '舞蹈', 2, 2, False), ('ST-003', '聲樂暖嗓訓練組', 2000, '歌唱', 2, 3, False), ('ST-004', '演員情緒觀察筆記', 2500, '演繹', 3, 3, False), ('ST-005', '主持開場練習卡', 3000, '主持', 3, 3, False), ('ST-006', '舞台定點標記套組', 3600, None, 0, 0, False), ('ST-007', '角色傳記解析教材', 4300, '演繹', 3, 4, False), ('ST-008', '基礎音準訓練器', 5100, '歌唱', 3, 4, False), ('ST-009', '舞步記憶練習組', 6000, '舞蹈', 3, 4, False), ('ST-010', '綜藝即興反應卡', 7000, '綜藝', 3, 4, False), ('ST-011', '經典舞台面具收藏組', 8200, None, 0, 0, False), ('ST-012', '鏡頭表演解析教材', 9500, '演繹', 4, 4, False), ('ST-013', '節奏感強化訓練組', 11000, '舞蹈', 4, 5, False), ('ST-014', '流行演唱技巧套組', 12800, '歌唱', 4, 5, False), ('ST-015', '訪談應對模擬教材', 15000, '主持', 4, 5, False), ('ST-016', '即興喜劇挑戰題庫', 17500, '綜藝', 5, 5, False), ('ST-017', '舞台劇復古道具箱', 20000, None, 0, 0, False), ('ST-018', '專業角色塑造課程', 23000, '演繹', 5, 5, False), ('ST-019', '聲樂共鳴進階教材', 26500, '歌唱', 5, 6, False), ('ST-020', '舞台編舞解析套組', 30000, '舞蹈', 5, 6, False), ('ST-021', '節目控場模擬課程', 34000, '主持', 5, 6, False), ('ST-022', '綜藝互動企劃訓練盒', 38500, '綜藝', 6, 6, False), ('ST-023', '劇院古典手持道具組', 43000, None, 0, 0, False), ('ST-024', '電影鏡頭情緒訓練課', 48000, '演繹', 6, 6, False), ('ST-025', '專業試唱訓練套組', 54000, '歌唱', 6, 6, False), ('ST-026', '舞蹈動作校準系統', 61000, '舞蹈', 6, 7, False), ('ST-027', '大型節目主持訓練組', 69000, '主持', 6, 7, False), ('ST-028', '綜藝臨場反應模擬器', 78000, '綜藝', 7, 7, False), ('ST-029', '百老匯風格舞台收藏箱', 88000, None, 0, 0, False), ('ST-030', '高階戲劇角色研究課', 99000, '演繹', 7, 7, False), ('ST-031', '錄音室級聲樂培訓套組', 112000, '歌唱', 7, 8, False), ('ST-032', '專業群舞編排訓練課', 126000, '舞蹈', 7, 8, False), ('ST-033', '大型典禮主持研習組', 141000, '主持', 8, 8, False), ('ST-034', '綜藝節目企劃研究箱', 157000, '綜藝', 8, 8, False), ('ST-035', '經典戲服典藏收藏盒', 174000, None, 0, 0, False), ('ST-036', '鏡頭演技高階研究組', 192000, '演繹', 8, 8, False), ('ST-037', '國際聲樂演出培訓課', 211000, '歌唱', 8, 9, False), ('ST-038', '國際舞台編舞研習組', 231000, '舞蹈', 8, 9, False), ('ST-039', '國際典禮主持研究課', 252000, '主持', 9, 9, False), ('ST-040', '王牌綜藝反應訓練系統', 274000, '綜藝', 9, 9, False), ('ST-041', '電影級角色詮釋課程', 297000, '演繹', 9, 9, False), ('ST-042', '星級歌手舞台訓練組', 321000, '歌唱', 9, 10, False), ('ST-043', '頂級舞台藝術研習組', 346000, '舞蹈', 9, 10, False), ('ST-044', '傳奇主持人養成課程', 372000, '主持', 10, 10, False), ('ST-045', '金牌綜藝創作研究箱', 399000, '綜藝', 10, 10, False), ('ST-046', '奧斯卡風格演技研習組', 427000, '演繹', 10, 10, False), ('ST-047', '傳奇劇院黃金面具', 450000, None, 0, 0, True), ('ST-048', '皇家舞台水晶道具組', 470000, None, 0, 0, True), ('ST-049', '百年歌劇院紀念典藏箱', 485000, None, 0, 0, True), ('ST-050', '傳奇演藝殿堂皇家收藏盒', 500000, None, 0, 0, True)]
+LIMITED = frozenset(x[0] for x in ITEMS if x[6])
 
 
-# ==========================================
-# B05 商品清單
-# ==========================================
+def validate():
+    if len(ITEMS) != 50 or len({x[0] for x in ITEMS}) != 50:
+        raise ValueError("B05 必須有 50 件不同商品")
+    if [x[2] for x in ITEMS] != sorted(x[2] for x in ITEMS):
+        raise ValueError("B05 商品售價必須由低到高")
+    if len(LIMITED) != 4:
+        raise ValueError("B05 必須有四件限定商品")
+    if ITEMS[0][2] != 1200 or ITEMS[-1][2] != 500000:
+        raise ValueError("B05 價格不符合核准版本")
+    for sku, name, price, stat, bonus, uses, limited in ITEMS:
+        if not name or len(name) > 100 or price <= 0:
+            raise ValueError(f"{sku} 基本資料無效")
+        if not ((stat is None and bonus == 0 and uses == 0) or
+                (stat in {'演繹','舞蹈','歌唱','主持','綜藝','才智','個人才藝','公關'}
+                 and 2 <= bonus <= 10 and 2 <= uses <= 10)):
+            raise ValueError(f"{sku} 使用加成無效")
 
-# 格式：
-# 商品代碼|商品名稱|加成屬性|單次加成|價格
-#
-# 每件商品可使用一次。
-# 使用後永久增加指定屬性。
-# 價格至少為每點加成 300 金幣。
-
-CATALOG_TEXT = """
-ST-001|劇本解析筆記組|演繹|3|1200
-ST-002|情緒節奏排練卡|演繹|4|1600
-ST-003|鏡頭走位標記組|演繹|5|2000
-ST-004|角色傳記研究盒|才智|4|1600
-ST-005|經典獨白訓練稿|演繹|6|2400
-ST-006|情境表演練習組|演繹|8|3200
-ST-007|聲樂暖嗓練習組|歌唱|3|1200
-ST-008|節奏與音準訓練器|歌唱|5|2000
-ST-009|錄音室試唱套件|歌唱|6|2400
-ST-010|舞台發聲課程卡|歌唱|8|3200
-ST-011|舞步基礎記錄板|舞蹈|3|1200
-ST-012|節拍訓練地墊|舞蹈|4|1600
-ST-013|動作校準練習鏡|舞蹈|5|2000
-ST-014|舞台編舞解析冊|舞蹈|7|2800
-ST-015|即興舞蹈挑戰盒|舞蹈|8|3200
-ST-016|主持開場練習卡|主持|3|1200
-ST-017|訪談提問訓練冊|主持|5|2000
-ST-018|臨場救場應對題庫|主持|7|2800
-ST-019|節目控場模擬器|主持|9|3600
-ST-020|綜藝反應訓練卡|綜藝|3|1200
-ST-021|互動遊戲企劃盒|綜藝|5|2000
-ST-022|即興喜劇挑戰題庫|綜藝|7|2800
-ST-023|團隊默契排練組|綜藝|9|3600
-ST-024|採訪應對話術手冊|公關|4|1600
-ST-025|媒體危機情境沙盤|公關|6|2400
-ST-026|新聞發布會演練組|公關|8|3200
-ST-027|舞台鏡頭表現教材|容貌|4|1600
-ST-028|舞台形象分析套件|路人緣|5|2000
-ST-029|演藝合約解析課程|商業價值|6|2400
-ST-030|藝人品牌策略研習盒|商業價值|8|3200
-""".strip()
-
-
-# ==========================================
-# 商品資料驗證
-# ==========================================
-
-def catalog():
-    result = []
-
-    for line in CATALOG_TEXT.splitlines():
-        fields = line.split("|")
-
-        if len(fields) != 5:
-            raise ValueError(
-                f"商品資料格式不正確：{line}"
-            )
-
-        sku, name, stat, bonus_text, price_text = fields
-
-        bonus = int(bonus_text)
-        price = int(price_text)
-
-        if bonus <= 0:
-            raise ValueError(
-                f"{sku} 加成數值必須大於零。"
-            )
-
-        if price < bonus * 300:
-            raise ValueError(
-                f"{sku} 售價低於最低加成定價。"
-            )
-
-        result.append(
-            (sku, name, stat, bonus, price)
-        )
-
-    if len(result) != 30:
-        raise ValueError(
-            "B05 必須有 30 件商品。"
-        )
-
-    if len({row[0] for row in result}) != 30:
-        raise ValueError(
-            "B05 存在重複商品代碼。"
-        )
-
-    return result
-
-
-# ==========================================
-# 建立商品登記表
-# ==========================================
 
 def init_db():
     shop.init_shop_db()
-
+    init_durability_tables()
     with transaction() as conn:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS
-            b05_catalog (
-                guild_id TEXT NOT NULL,
-                sku TEXT NOT NULL,
-                product_id INTEGER NOT NULL,
-
-                PRIMARY KEY(guild_id, sku),
-                UNIQUE(guild_id, product_id)
-            )
-            """
-        )
+        conn.execute("""CREATE TABLE IF NOT EXISTS rp_b05_v2_skus (
+          guild_id TEXT NOT NULL, sku TEXT NOT NULL, product_id INTEGER NOT NULL,
+          PRIMARY KEY(guild_id,sku), UNIQUE(guild_id,product_id))""")
+        conn.execute("DROP TRIGGER IF EXISTS rp_b05_price_floor")
 
 
-# ==========================================
-# 批量上架商品
-# ==========================================
-
-def import_catalog(guild_id):
+def seed_guild(guild_id):
+    validate()
     gid = str(guild_id)
-
-    created = 0
-    skipped = 0
-
+    init_db()
     with transaction() as conn:
-        existing = {
-            row["sku"]
-            for row in conn.execute(
-                """
-                SELECT sku
-                FROM b05_catalog
-                WHERE guild_id=?
-                """,
-                (gid,),
-            )
-        }
-
-        for sku, name, stat, bonus, price in catalog():
-
-            if sku in existing:
-                skipped += 1
-                continue
-
-            now = shop.utc_now()
-
-            result = conn.execute(
-                """
-                INSERT INTO shop_products (
-                    guild_id,
-                    name,
-                    category,
-                    description,
-                    price,
-                    stock,
-                    scope,
-                    effect_kind,
-                    effect_stat,
-                    effect_value,
-                    effect_context,
-                    active,
-                    created_at,
-                    updated_at
-                )
-                VALUES (
-                    ?,?,?,?,?,?,?,?,?,?,?,1,?,?
-                )
-                """,
-                (
-                    gid,
-                    name,
-                    "B05-演藝用品",
-                    (
-                        f"B05 演藝用品｜{sku}｜"
-                        "一次性道具｜"
-                        f"使用後永久增加 {stat} +{bonus}"
-                    ),
-                    price,
-                    None,
-                    "public",
-                    "instant",
-                    stat,
-                    bonus,
-                    "背包使用後永久生效",
-                    now,
-                    now,
-                ),
-            )
-
-            conn.execute(
-                """
-                INSERT INTO b05_catalog (
-                    guild_id,
-                    sku,
-                    product_id
-                )
-                VALUES (?,?,?)
-                """,
-                (
-                    gid,
-                    sku,
-                    int(result.lastrowid),
-                ),
-            )
-
-            created += 1
-
-    return (
-        "✅ B05 上架完成！\n"
-        f"新增商品：{created} 件\n"
-        f"已登記略過：{skipped} 件"
-    )
+        # 只停售舊 B05 商品，絕不刪除玩家已購入的物品及使用紀錄。
+        conn.execute("""UPDATE shop_products SET active=0,updated_at=CURRENT_TIMESTAMP
+            WHERE guild_id=? AND active=1 AND
+              (category LIKE ? OR description LIKE ?)
+              AND description NOT LIKE ?""",
+            (gid, 'B05%', 'B05%', VERSION + '%'))
+        for sku, name, price, stat, bonus, uses, limited in ITEMS:
+            old = conn.execute("""SELECT p.id,p.description FROM rp_b05_v2_skus m
+                JOIN shop_products p ON p.guild_id=m.guild_id AND p.id=m.product_id
+                WHERE m.guild_id=? AND m.sku=?""", (gid,sku)).fetchone()
+            if old and str(old['description'] or '').startswith(VERSION):
+                continue  # 保留庫存；重啟不重複上架。
+            if old:
+                conn.execute('UPDATE shop_products SET active=0 WHERE guild_id=? AND id=?',
+                             (gid,old['id']))
+                conn.execute('DELETE FROM rp_b05_v2_skus WHERE guild_id=? AND sku=?', (gid,sku))
+            effect = (f'每次使用永久增加 {stat} +{bonus}；可使用 {uses} 次；耗盡即消失。'
+                      if bonus else '永久收藏／送禮，沒有數值加成。')
+            description = f'{VERSION}｜{sku}｜{effect}'
+            cursor = conn.execute("""INSERT INTO shop_products (
+                guild_id,name,category,description,price,stock,scope,effect_kind,
+                effect_stat,effect_value,effect_context,active,created_at,updated_at)
+                VALUES (?,?,?,?,?,?,'public',?,?,?,?,1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)""",
+                (gid,name,CATEGORY,description,price,0 if limited else None,
+                 'instant' if bonus else 'none',stat,bonus,None))
+            pid = int(cursor.lastrowid)
+            conn.execute('INSERT INTO rp_b05_v2_skus(guild_id,sku,product_id) VALUES (?,?,?)',
+                         (gid,sku,pid))
+            if uses:
+                conn.execute("""INSERT INTO item_use_settings
+                    (guild_id,product_id,category_code,max_uses) VALUES (?,?,?,?)""",
+                    (gid,pid,'B05',uses))
 
 
-# ==========================================
-# 查詢上架進度
-# ==========================================
+def get_catalog(guild_id, page=0):
+    with get_connection() as conn:
+        rows = conn.execute("""SELECT m.sku,p.name,p.price,p.effect_stat,p.effect_value,
+            p.stock,u.max_uses FROM rp_b05_v2_skus m
+            JOIN shop_products p ON p.guild_id=m.guild_id AND p.id=m.product_id
+            LEFT JOIN item_use_settings u ON u.guild_id=p.guild_id AND u.product_id=p.id
+            WHERE m.guild_id=? AND p.active=1 AND p.description LIKE ?
+            ORDER BY p.price ASC,m.sku ASC""",(str(guild_id),VERSION+'%')).fetchall()
+    last = max(0,(len(rows)-1)//10)
+    page = min(max(0,int(page)),last)
+    lines = ['🎭 B05 演藝用品店｜' + f'{len(rows)} 件｜第 {page+1}/{last+1} 頁']
+    for row in rows[page*10:page*10+10]:
+        effect = (f"{row['effect_stat']} +{row['effect_value']}／次，"
+                  f"{row['max_uses']} 次" if row['max_uses'] else '純收藏／送禮')
+        stock = '無限庫存' if row['stock'] is None else f"限定庫存 {row['stock']}"
+        lines.append(f"{row['sku']}｜{row['name']}｜{row['price']:,} 金幣｜{effect}｜{stock}")
+    return '\n'.join(lines),page,last
 
-def status(guild_id):
+
+def set_limited_stock(guild_id, sku, amount):
+    sku = str(sku).upper().strip()
+    if sku not in LIMITED or type(amount) is not int or amount < 0:
+        raise ValueError('只能設定四件限定商品，數量須為非負整數')
+    gid = str(guild_id)
     with transaction() as conn:
-        count = conn.execute(
-            """
-            SELECT COUNT(*)
-            FROM b05_catalog
-            WHERE guild_id=?
-            """,
-            (str(guild_id),),
-        ).fetchone()[0]
-
-    return (
-        "🎭 B05 演藝用品店\n"
-        f"已登記商品：{count}/30 件"
-    )
+        updated = conn.execute("""UPDATE shop_products SET stock=?,updated_at=CURRENT_TIMESTAMP
+            WHERE guild_id=? AND id=(SELECT product_id FROM rp_b05_v2_skus
+                WHERE guild_id=? AND sku=?)""",(amount,gid,gid,sku))
+        if updated.rowcount != 1:
+            raise ValueError('尚未上架該商品')
 
 
-# ==========================================
-# 群主權限
-# ==========================================
-
-def owner_only(interaction):
-    if (
-        not interaction.guild
-        or interaction.user.id
-        != interaction.guild.owner_id
-    ):
-        raise ValueError(
-            "僅限伺服器群主上架 B05 商品。"
-        )
-
-
-# ==========================================
-# Discord 指令
-# ==========================================
-
-class B05Shop(commands.Cog):
-
-    group = app_commands.Group(
-        name="b05",
-        description="B05 演藝用品商品管理",
-        guild_only=True,
-    )
-
-    def __init__(self, bot):
-        self.bot = bot
+class ShopCog(commands.Cog):
+    """商品開機自動同步，不額外註冊 slash command。"""
+    def __init__(self,bot):
+        self.bot=bot
 
     async def cog_load(self):
-        await asyncio.to_thread(
-            init_db
-        )
+        await asyncio.to_thread(init_db)
 
-    @group.command(
-        name="上架",
-        description="群主一次上架 B05 的 30 件演藝用品",
-    )
-    async def publish(
-        self,
-        interaction: discord.Interaction,
-    ):
+    async def _publish_for_guild(self,guild):
         try:
-            owner_only(interaction)
-
-        except ValueError as exc:
-            await interaction.response.send_message(
-                f"⚠️ {exc}",
-                ephemeral=True,
-            )
-            return
-
-        await interaction.response.defer(
-            ephemeral=True
-        )
-
-        try:
-            message = await asyncio.to_thread(
-                import_catalog,
-                interaction.guild_id,
-            )
-
-        except (
-            ValueError,
-            sqlite3.Error,
-        ) as exc:
-            message = (
-                f"⚠️ 上架失敗：{exc}"
-            )
-
+            await asyncio.to_thread(seed_guild,guild.id)
+            LOG.info('B05 已自動上架：guild=%s，共 50 件', guild.id)
         except Exception:
-            LOG.exception(
-                "B05 上架失敗"
-            )
+            LOG.exception('B05 自動上架失敗：guild=%s',guild.id)
 
-            message = (
-                "⚠️ 上架失敗，"
-                "請查看 Railway 日誌。"
-            )
+    @commands.Cog.listener()
+    async def on_ready(self):
+        for guild in self.bot.guilds:
+            await self._publish_for_guild(guild)
 
-        await interaction.followup.send(
-            message,
-            ephemeral=True,
-        )
-
-    @group.command(
-        name="查詢",
-        description="查詢 B05 商品上架進度",
-    )
-    async def query(
-        self,
-        interaction: discord.Interaction,
-    ):
-        await interaction.response.defer(
-            ephemeral=True
-        )
-
-        try:
-            message = await asyncio.to_thread(
-                status,
-                interaction.guild_id,
-            )
-
-        except Exception:
-            LOG.exception(
-                "B05 查詢失敗"
-            )
-
-            message = (
-                "⚠️ 查詢失敗，"
-                "請查看 Railway 日誌。"
-            )
-
-        await interaction.followup.send(
-            message,
-            ephemeral=True,
-        )
+    @commands.Cog.listener()
+    async def on_guild_join(self,guild):
+        await self._publish_for_guild(guild)
 
 
-# ==========================================
-# 模組初始化
-# ==========================================
-
-async def setup(bot: commands.Bot):
-    await bot.add_cog(
-        B05Shop(bot)
-    )
+async def setup(bot):
+    await bot.add_cog(ShopCog(bot))
