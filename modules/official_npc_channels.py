@@ -30,6 +30,14 @@ def extract_faction(sheet_text: str) -> str:
     return raw[:40] if raw else '未分配'
 
 
+def require_faction(sheet_text: str) -> str:
+    """官方 NPC 不得以「未分配」建立新論壇。"""
+    faction = extract_faction(sheet_text)
+    if not faction or faction == '未分配' or any(x in faction for x in ('自定義','自訂','待填','自行填寫')):
+        raise ValueError('官方角色單缺少「陣營：名稱」欄位，請先補填再登記。')
+    return faction
+
+
 def channel_title(name: str, faction: str) -> str:
     return f'{name.strip()} {faction.strip()}'[:100]
 
@@ -109,6 +117,8 @@ async def ensure_official_npc_channel(guild: discord.Guild, character_id: int,
                 forum = next((ch for ch in guild.channels if isinstance(ch, discord.ForumChannel)
                               and ch.topic == marker(guild.id, character_id)), None)
         faction = extract_faction(sheet_text)
+        if faction == '未分配' and not isinstance(forum, discord.ForumChannel):
+            return None, '無法辨識陣營，請於角色單補填「陣營：名稱」後重新補建'
         title = channel_title(name or row['name'], faction)
         if faction == '未分配' and isinstance(forum, discord.ForumChannel):
             title = forum.name
