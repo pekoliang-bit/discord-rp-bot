@@ -701,7 +701,7 @@ def make_character_embed(actor, character_id, *, private=False, detail_page=0):
         description=header,
         color=discord.Color.blurple(),
     )
-    color = settings.get("color_hex")
+    color = settings.get("color_hex") or settings.get("theme_color")
     if isinstance(color, str) and len(color) == 7 and color.startswith("#"):
         try:
             embed.color = discord.Color(int(color[1:], 16))
@@ -2102,6 +2102,46 @@ class CharacterEditStartView(discord.ui.View):
         await self._toggle(interaction, 'biography')
 
 
+class OwnerInventoryReadOnlyView(discord.ui.View):
+    """伺服器建立者可查看所有角色背包；不附贈、使用或裝備按鈕。"""
+    def __init__(self, parent, page=0):
+        super().__init__(timeout=900)
+        self.parent=parent
+        self.page=max(0,int(page))
+
+    async def interaction_check(self, interaction):
+        actor=Actor.from_interaction(interaction)
+        if not actor.is_guild_owner or actor.user_id!=self.parent.actor.user_id or actor.guild_id!=self.parent.actor.guild_id:
+            await interaction.response.send_message('僅本群建立者可查看這份管理檢視。',ephemeral=True)
+            return False
+        return True
+
+    async def show(self, interaction):
+        await interaction.response.defer()
+        actor=Actor.from_interaction(interaction)
+        content,last=await asyncio.to_thread(_panel_inventory,actor,self.parent.character_id,self.page)
+        self.page=min(self.page,last)
+        self.clear_items()
+        for label,delta in [('◀ 上一頁',-1),('下一頁 ▶',1)]:
+            btn=discord.ui.Button(label=label,style=discord.ButtonStyle.secondary,
+                disabled=not 0<=self.page+delta<=last,row=0)
+            async def move(i,d=delta):
+                await OwnerInventoryReadOnlyView(self.parent,self.page+d).show(i)
+            btn.callback=move
+            self.add_item(btn)
+        back=discord.ui.Button(label='⬅️ 返回角色資料',style=discord.ButtonStyle.secondary,row=1)
+        async def back_to_character(i):
+            await i.response.defer()
+            actor=Actor.from_interaction(i)
+            embed=await asyncio.to_thread(make_character_embed,actor,self.parent.character_id,
+                private=self.parent.display_private,detail_page=self.parent.detail_page)
+            await i.edit_original_response(content=None,embed=embed,view=self.parent)
+        back.callback=back_to_character
+        self.add_item(back)
+        await interaction.edit_original_response(content=None,
+            embed=_panel_embed('🎒 群主唯讀背包',content),view=self)
+
+
 class CharacterDetailView(discord.ui.View):
     def __init__(self,actor,character_id,category,keyword,page):
         super().__init__(timeout=900)
@@ -2109,7 +2149,7 @@ class CharacterDetailView(discord.ui.View):
         character=get_character(actor,character_id)
         self.display_private=can_see_private(actor,character)
         self.is_own_character=is_owner(actor,character) and character['status']=='active'
-        if not self.is_own_character:self.inventory_button.disabled=True
+        if not self.is_own_character and not actor.is_guild_owner:self.inventory_button.disabled=True
         # 路人人氣功能移至「關係」子頁，不佔主面板規定的四排按鈕。
         self.settings_button.disabled = not (self.is_own_character and get_category(character) in ('original','player_npc'))
         # 官方 NPC 共同扮演不等於免費取得財務、背包或點數處置權。
@@ -2142,6 +2182,8 @@ class CharacterDetailView(discord.ui.View):
         await interaction.edit_original_response(content=None,embed=await asyncio.to_thread(make_character_embed,self.actor,self.character_id,private=self.display_private,detail_page=2),view=self)
     @discord.ui.button(label='🎒 背包',style=discord.ButtonStyle.primary,row=0)
     async def inventory_button(self,interaction,button):
+        if self.actor.is_guild_owner and not self.is_own_character:
+            return await OwnerInventoryReadOnlyView(self).show(interaction)
         require_inventory_owner(self.actor,self.character_id)
         await PanelSubView(self,'bag').show(interaction,'bag')
     @discord.ui.button(label='◀️',style=discord.ButtonStyle.secondary,row=2)
@@ -2180,13 +2222,22 @@ class CharacterDetailView(discord.ui.View):
 
     @discord.ui.button(label='🐾 寵物相關',style=discord.ButtonStyle.secondary,row=1)
     async def pets_button(self,interaction,button):
+        # Discord 三秒內必須確認；任何 Turso 查詢前先 defer。
+        await interaction.response.defer(ephemeral=True, thinking=True)
         actor=Actor.from_interaction(interaction)
-        char=get_character(actor,self.character_id)
+        from modules.pet_center import PetSelectView, OwnerPetOverviewView
+        if interaction.guild and interaction.user.id == interaction.guild.owner_id:
+            await interaction.edit_original_response(
+                content='🐾 群主｜寵物中心完整預覽（不需要先選寵物）。\n實際醫療、訓練與扣款必須指定合法持有的寵物。',
+                view=OwnerPetOverviewView(interaction))
+            return
+        char=await asyncio.to_thread(get_character,actor,self.character_id)
         if str(char['owner_id']) != str(actor.user_id) or char['status']!='active':
-            return await interaction.response.send_message('只有角色實際持有人能管理此角色的寵物。',ephemeral=True)
-        from modules.pet_center import PetSelectView
-        v=PetSelectView(interaction,self.character_id)
-        await interaction.response.send_message('🐾 選擇寵物照顧或玩樂' if not v.empty else '目前沒有寵物，可以前往 /寵物中心 購買與簽署注意事項。',view=v,ephemeral=True)
+            return await interaction.edit_original_response(content='只有角色實際持有人能管理此角色的寵物。')
+        from core import pets_v1 as pet
+        rows=await asyncio.to_thread(pet.list_pets,interaction.guild_id,self.character_id)
+        v=PetSelectView(interaction,self.character_id,rows=rows)
+        await interaction.edit_original_response(content='🐾 選擇寵物照顧或玩樂' if not v.empty else '目前沒有寵物，可以前往 /寵物中心 購買與簽署注意事項。',view=v)
 
     def _edit_controls(self, interaction):
         view = CharacterEditStartView(interaction.user.id, self.character_id, interaction.guild_id)
