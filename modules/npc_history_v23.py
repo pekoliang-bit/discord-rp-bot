@@ -115,6 +115,77 @@ def profile_settings_from_sheet(fields):
     result['npc_sheet_fields']={k:v for k,v in fields.items() if k!='持有金錢'}
     return result
 
+# 官方 NPC 原始屬性採用角色單明確填寫的整數；不更動金幣與核准規則。
+_OFFICIAL_ATTRIBUTES = {
+    '流量熱度':'流量熱度', '商業價值':'商業價值', '路人緣':'路人緣',
+    '公關':'公關', '影響指數':'影響指數', '容貌':'容貌', '才智':'才智',
+    '歌唱':'歌唱', '舞蹈':'舞蹈', '唱跳':'舞蹈', '演繹':'演繹',
+    '主持':'主持', '綜藝':'綜藝', '個人才藝':'個人才藝',
+}
+_OFFICIAL_TRACKING = {
+    '死忠粉絲數':'loyal_fans', '活躍黑粉數':'active_antis',
+    '大眾認知度':'public_awareness',
+}
+
+
+def _sheet_integer(value):
+    value = str(value or '').strip().replace(',', '').replace('，', '')
+    if not re.fullmatch(r'\d{1,12}', value):
+        return None
+    return int(value)
+
+
+def apply_official_sheet_attributes(guild_id, character_id, sheet_text):
+    '''只更新該官方角色單明確填寫的數值；金錢須走獨立核准流程。'''
+    _, fields, _ = parse_text(sheet_text)
+    attributes, tracking = {}, {}
+    for key, raw in fields.items():
+        normalized_key = re.sub(r'[（(].*?[）)]', '', key).strip()
+        target = _OFFICIAL_ATTRIBUTES.get(normalized_key)
+        track = _OFFICIAL_TRACKING.get(normalized_key)
+        if not target and not track:
+            continue
+        number = _sheet_integer(raw)
+        if number is None:
+            continue
+        if target:
+            attributes[target] = number
+        else:
+            tracking[track] = number
+    with transaction() as db:
+        row = db.execute('SELECT character_type,status FROM characters WHERE guild_id=? AND id=?',
+            (str(guild_id), int(character_id))).fetchone()
+        if not row or row['character_type'] != 'official_npc' or row['status'] == 'deleted':
+            raise ValueError('僅能為存在的官方 NPC 匯入原始屬性')
+        for key, value in attributes.items():
+            db.execute('''INSERT INTO attributes(guild_id,character_id,name,value)
+                VALUES(?,?,?,?) ON CONFLICT(guild_id,character_id,name)
+                DO UPDATE SET value=excluded.value,version=attributes.version+1''',
+                (str(guild_id), int(character_id), key, value))
+        if tracking:
+            db.execute('''CREATE TABLE IF NOT EXISTS character_system_tracking (
+                guild_id TEXT NOT NULL, character_id INTEGER NOT NULL,
+                loyal_fans INTEGER NOT NULL DEFAULT 0, active_antis INTEGER NOT NULL DEFAULT 0,
+                public_awareness INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY(guild_id,character_id))''')
+            db.execute('INSERT OR IGNORE INTO character_system_tracking(guild_id,character_id) VALUES(?,?)',
+                (str(guild_id), int(character_id)))
+            for column, value in tracking.items():
+                # column is a hardcoded allowlisted identifier, never from player input.
+                db.execute(f'UPDATE character_system_tracking SET {column}=?, updated_at=CURRENT_TIMESTAMP WHERE guild_id=? AND character_id=?',
+                    (value, str(guild_id), int(character_id)))
+    return len(attributes), len(tracking)
+
+
+def _sheet_photo(message):
+    '''優先保留原始訊息的第一張可顯示圖片 URL。'''
+    for attachment in getattr(message, 'attachments', ()):
+        if str(getattr(attachment, 'content_type', '') or '').startswith('image/') or str(attachment.filename).lower().endswith(('.png','.jpg','.jpeg','.webp','.gif')):
+            return str(attachment.url)
+    return ''
+
+
 def release_deleted_official_sheet(db, guild_id, message_id):
     """Release a deleted official NPC's source message for safe re-registration.
 
@@ -286,6 +357,8 @@ async def finish_official_npc_import(i,channel,message,owner_id,overrides=None):
     resolved_fields.update(overrides)
     sheet_text = '\n'.join(f'{key}：{value}' for key,value in resolved_fields.items())
     name,fields,custom=parse_text(sheet_text)
+    from modules.official_npc_channels import require_faction
+    require_faction(sheet_text)
     if custom:
         raise ValueError('尚有未完成欄位：' + '、'.join(custom)[:400])
     from modules.character_numbering import normalize_birthday
@@ -316,10 +389,14 @@ async def finish_official_npc_import(i,channel,message,owner_id,overrides=None):
         r=db.execute('SELECT settings_json FROM characters WHERE guild_id=? AND id=?',(str(i.guild_id),new_id)).fetchone()
         settings=json.loads((r['settings_json'] if r else '{}') or '{}')
         settings.update(profile_settings_from_sheet(fields))
+        photo = _sheet_photo(message)
+        if photo and not settings.get('portrait_url'):
+            settings['portrait_url'] = photo
         settings['birthday']=f'{normalized[:2]}/{normalized[2:]}'
         settings['theme_color']=color.upper()
         db.execute('UPDATE characters SET settings_json=? WHERE guild_id=? AND id=?',
             (json.dumps(settings,ensure_ascii=False),str(i.guild_id),new_id))
+    apply_official_sheet_attributes(i.guild_id, new_id, sheet_text)
     from core.prelaunch_gate import is_open
     try:
         if is_open(i.guild_id):attempt_lock(i.guild_id,new_id)
