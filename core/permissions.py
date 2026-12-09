@@ -38,6 +38,7 @@ class Actor:
     user_id: str
     is_admin: bool = False
     is_discord_administrator: bool = False
+    is_guild_owner: bool = False
 
     @classmethod
     def from_interaction(
@@ -68,6 +69,7 @@ class Actor:
                 permissions.administrator
                 or (interaction.guild is not None and interaction.user.id == interaction.guild.owner_id)
             ),
+            is_guild_owner=bool(interaction.guild is not None and interaction.user.id == interaction.guild.owner_id),
         )
 
 
