@@ -156,7 +156,7 @@ def set_limited_stock(guild_id,sku,amount):
         if cursor.rowcount!=1:
             raise ValueError('尚未上架該商品。')
 
-class ShopCog(commands.Cog):
+class B04DigitalCatalogCog(commands.Cog):
     """B04 商品自動同步，不額外註冊商城斜線指令。"""
 
     def __init__(self, bot):
@@ -183,4 +183,4 @@ class ShopCog(commands.Cog):
 
 
 async def setup(bot):
-    await bot.add_cog(ShopCog(bot))
+    await bot.add_cog(B04DigitalCatalogCog(bot))
