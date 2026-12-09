@@ -517,109 +517,32 @@ def require_owner(
 # ==========================================
 
 class B07Shop(commands.Cog):
-
-    group = app_commands.Group(
-        name="b07",
-        description="B07 家居生活商品管理",
-        guild_only=True,
-    )
+    """自動上架現有 B07 清單，無額外斜線指令。"""
 
     def __init__(self, bot):
         self.bot = bot
 
+    async def _publish(self, guild):
+        try:
+            result = await asyncio.to_thread(import_catalog, str(guild.id))
+            LOG.info("B07 已檢查伺服器 %s 的商品：%s", guild.id, result)
+        except Exception:
+            LOG.exception("B07 自動上架失敗：伺服器 %s", guild.id)
+
     async def cog_load(self):
-        await asyncio.to_thread(
-            init_db
-        )
+        await asyncio.to_thread(init_db)
+        for guild in self.bot.guilds:
+            await self._publish(guild)
 
-    @group.command(
-        name="上架",
-        description="一次上架 30 件家居生活商品",
-    )
-    async def publish(
-        self,
-        interaction: discord.Interaction,
-    ):
-        try:
-            require_owner(interaction)
+    @commands.Cog.listener()
+    async def on_ready(self):
+        for guild in self.bot.guilds:
+            await self._publish(guild)
 
-        except ValueError as exc:
-            await interaction.response.send_message(
-                f"⚠️ {exc}",
-                ephemeral=True,
-            )
-            return
+    @commands.Cog.listener()
+    async def on_guild_join(self, guild):
+        await self._publish(guild)
 
-        await interaction.response.defer(
-            ephemeral=True
-        )
-
-        try:
-            result = await asyncio.to_thread(
-                import_catalog,
-                interaction.guild_id,
-            )
-
-        except (
-            ValueError,
-            sqlite3.Error,
-        ) as exc:
-            result = f"⚠️ 上架失敗：{exc}"
-
-        except Exception:
-            LOG.exception(
-                "B07 商品上架失敗"
-            )
-
-            result = (
-                "⚠️ 上架發生系統錯誤，"
-                "請查看 Railway 日誌。"
-            )
-
-        await interaction.followup.send(
-            result[:1900],
-            ephemeral=True,
-        )
-
-    @group.command(
-        name="查詢",
-        description="查看 B07 商品上架狀態",
-    )
-    async def query(
-        self,
-        interaction: discord.Interaction,
-    ):
-        await interaction.response.defer(
-            ephemeral=True
-        )
-
-        try:
-            result = await asyncio.to_thread(
-                query_catalog,
-                interaction.guild_id,
-            )
-
-        except Exception:
-            LOG.exception(
-                "B07 查詢失敗"
-            )
-
-            result = (
-                "⚠️ 查詢失敗，"
-                "請查看 Railway 日誌。"
-            )
-
-        await interaction.followup.send(
-            result[:1900],
-            ephemeral=True,
-        )
-
-
-# ==========================================
-# 模組載入
-# ==========================================
 
 async def setup(bot: commands.Bot):
-    await bot.add_cog(
-        B07Shop(bot)
-    )
+    await bot.add_cog(B07Shop(bot))
