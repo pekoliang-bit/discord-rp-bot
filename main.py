@@ -602,6 +602,14 @@ class RPBot(commands.Bot):
             guild=getattr(origin,'guild',None)
             guild_id=getattr(guild,'id',None) or getattr(origin,'guild_id',None)
             if guild_id is not None and not is_open(guild_id):
+                # 關服期間僅放行明確 @bot 並回覆原通知的舊人設單補正。
+                # 其餘訊息與事件仍依既有開群門檻阻擋；角色建立本身不豁免審核。
+                if event == 'message' and getattr(origin,'reference',None) is not None:
+                    bot_user = self.user
+                    if bot_user is not None and bot_user.id in {
+                        m.id for m in getattr(origin,'mentions',())
+                    }:
+                        return super().dispatch(event,*args,**kwargs)
                 return
         return super().dispatch(event,*args,**kwargs)
 
