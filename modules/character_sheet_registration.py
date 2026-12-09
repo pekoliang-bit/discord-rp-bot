@@ -657,6 +657,7 @@ async def do_register(
     character_id: int | None = None,
     owner_override: discord.Member | None = None,
     source_message: discord.Message | None = None,
+    *, sheet_text_override: str | None = None, skip_legacy_check: bool = False,
 ):
     if interaction.guild is None:
         raise ValueError(
@@ -739,9 +740,15 @@ async def do_register(
             member = await interaction.guild.fetch_member(true_owner)
         ensure_npc_owner(interaction.guild, member, kind)
 
+    sheet_text = sheet_text_override if sheet_text_override is not None else (message.content or '')
+    if not skip_legacy_check:
+        from modules.legacy_sheet_mapping import intercept_registration
+        sheet_text = await intercept_registration(
+            interaction, kind=kind, name=name, source_message=message,
+            owner_id=true_owner, character_id=character_id)
     if kind == 'official_npc':
         from modules.official_npc_channels import require_faction
-        require_faction(message.content or '')
+        require_faction(sheet_text)
 
     new_id = register_sheet(
         interaction.guild_id,
@@ -754,13 +761,13 @@ async def do_register(
         url,
         character_id,
         character_owner_id=true_owner,
-        birthday=explicit_sheet_birthday(message.content or ""),
+        birthday=explicit_sheet_birthday(sheet_text),
         authorized_admin=is_admin,
     )
 
     if kind == 'official_npc':
         from modules.npc_history_v23 import apply_official_sheet_attributes, _sheet_photo
-        apply_official_sheet_attributes(interaction.guild_id, new_id, message.content or '')
+        apply_official_sheet_attributes(interaction.guild_id, new_id, sheet_text)
         photo = _sheet_photo(message)
         if photo:
             with transaction() as db:
@@ -783,7 +790,7 @@ async def do_register(
     if kind == "official_npc":
         from modules.official_npc_channels import ensure_official_npc_channel
         forum, channel_notice = await ensure_official_npc_channel(
-            interaction.guild, new_id, name, message.content or "", message.jump_url
+            interaction.guild, new_id, name, sheet_text, message.jump_url
         )
         if forum is None:
             LOG.warning('官方角色 %s 論壇建立提醒：%s', new_id, channel_notice)
@@ -800,7 +807,7 @@ async def do_register(
         new_id,
         true_owner,
         message.jump_url,
-        message.content or "",
+        sheet_text,
     )
 
 
