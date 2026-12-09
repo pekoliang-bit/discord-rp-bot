@@ -1011,7 +1011,7 @@ def make_store_screen(
                 effect_context
             FROM shop_products
             WHERE {where_sql}
-            ORDER BY id ASC
+            ORDER BY price ASC, id ASC
             LIMIT ? OFFSET ?
             """,
             [
