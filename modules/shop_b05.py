@@ -122,7 +122,7 @@ def set_limited_stock(guild_id, sku, amount):
             raise ValueError('尚未上架該商品')
 
 
-class ShopCog(commands.Cog):
+class B05PerformingArtsCatalogCog(commands.Cog):
     """商品開機自動同步，不額外註冊 slash command。"""
     def __init__(self,bot):
         self.bot=bot
@@ -148,4 +148,4 @@ class ShopCog(commands.Cog):
 
 
 async def setup(bot):
-    await bot.add_cog(ShopCog(bot))
+    await bot.add_cog(B05PerformingArtsCatalogCog(bot))
