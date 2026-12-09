@@ -1175,7 +1175,7 @@ class PanelItemModal(discord.ui.Modal):
         self.product = discord.ui.TextInput(label="商品編號", placeholder="例如：12", max_length=12)
         self.add_item(self.product)
         if kind in ("batch", "gift"):
-            self.quantity = discord.ui.TextInput(label="使用次數（1～100）" if kind == "batch" else "贈送數量（1～10000）", max_length=5, default="1")
+            self.quantity = discord.ui.TextInput(label="使用次數（1～100）" if kind == "batch" else "贈送數量（1～30）", max_length=5, default="1")
             self.add_item(self.quantity)
         if kind == "gift":
             self.recipient = discord.ui.TextInput(label="收禮角色編號", max_length=12)
@@ -1191,7 +1191,7 @@ class PanelItemModal(discord.ui.Modal):
             require_inventory_owner(actor, self.parent.character_id)
             pid = int(str(self.product.value))
             qty = int(str(self.quantity.value)) if self.kind in ("batch", "gift") else 1
-            if pid <= 0 or qty < 1 or qty > (100 if self.kind == "batch" else 10000):
+            if pid <= 0 or qty < 1 or qty > (100 if self.kind == "batch" else 30):
                 raise ValueError("商品編號或數量不正確。")
             if self.kind == "gift":
                 target = int(str(self.recipient.value))
