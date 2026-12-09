@@ -1336,19 +1336,25 @@ class OrdinaryTicketConfirm(discord.ui.View):
 
     @discord.ui.button(label='✅ 購買一張（800 金幣）',style=discord.ButtonStyle.success,row=0)
     async def confirm(self, interaction, button):
-        from core.ordinary_lottery_tickets import purchase,balance
-        from core.permissions import Actor
-        actor=Actor.from_interaction(interaction)
+        from core.ordinary_lottery_tickets import purchase, balance
+        actor = Actor.from_interaction(interaction)
+        await interaction.response.defer()
         try:
-            require_access(actor,self.cid,'B09')
-            purchase(self.gid,self.uid,self.cid,f'ui:{interaction.id}',1)
-            quantity=balance(self.gid,self.cid)
+            def execute():
+                require_access(actor, self.cid, 'B09')
+                purchase(self.gid, self.uid, self.cid, f'ui:{interaction.id}', 1)
+                return balance(self.gid, self.cid)
+            quantity = await asyncio.to_thread(execute)
         except (ValueError, PermissionError, InvalidState, PermissionDenied, sqlite3.Error) as exc:
-            await interaction.response.send_message(f'⚠️ {exc}',ephemeral=True)
+            await interaction.followup.send(f'⚠️ {exc}', ephemeral=True)
             return
-        self.confirm.disabled=True
-        await interaction.response.edit_message(
-            content=f'✅ 已購買一張普通抽獎券。目前持有 {quantity} 張；每週最多買五張。',view=self)
+        except Exception:
+            LOG.exception('普通抽獎券購買失敗')
+            await interaction.followup.send('⚠️ 購買暫時失敗，請查看 Render Logs。', ephemeral=True)
+            return
+        self.confirm.disabled = True
+        await interaction.edit_original_response(
+            content=f'✅ 已購買一張普通抽獎券。目前持有 {quantity} 張；每週最多買五張。', view=self)
 
     @discord.ui.button(label='⬅️ 返回特殊商店',style=discord.ButtonStyle.secondary,row=0)
     async def cancel(self, interaction, button):
@@ -1490,18 +1496,24 @@ class ShopHome(discord.ui.View):
     @discord.ui.button(label='🎟️ 普通抽獎券',style=discord.ButtonStyle.primary,row=4)
     async def ordinary_ticket(self, interaction, button):
         from core.ordinary_lottery_tickets import balance, PRICE
-        from core.permissions import Actor
-        actor=Actor.from_interaction(interaction)
+        actor = Actor.from_interaction(interaction)
+        await interaction.response.defer(ephemeral=True, thinking=True)
         try:
-            require_access(actor,self.character_id,'B09')
-            quantity=balance(self.guild_id,self.character_id)
+            def lookup():
+                require_access(actor, self.character_id, 'B09')
+                return balance(self.guild_id, self.character_id)
+            quantity = await asyncio.to_thread(lookup)
         except (ValueError, PermissionDenied, InvalidState, sqlite3.Error) as exc:
-            await interaction.response.send_message(f'⚠️ {exc}',ephemeral=True)
+            await interaction.followup.send(f'⚠️ {exc}', ephemeral=True)
             return
-        await interaction.response.send_message(
+        except Exception:
+            LOG.exception('普通抽獎券查詢失敗')
+            await interaction.followup.send('⚠️ 抽獎券資料載入失敗，請查看 Render Logs。', ephemeral=True)
+            return
+        await interaction.followup.send(
             f'🎟️ 普通抽獎券｜每張 {PRICE:,} 金幣｜每週限買五張\n'
             f'目前持有：{quantity} 張。購買成功後可用於「普通獎池」。',
-            view=OrdinaryTicketConfirm(interaction.user.id,self.guild_id,self.character_id),ephemeral=True)
+            view=OrdinaryTicketConfirm(interaction.user.id,self.guild_id,self.character_id), ephemeral=True)
 
     @discord.ui.button(
         label="🛒 批量購買商品",
@@ -1513,71 +1525,31 @@ class ShopHome(discord.ui.View):
         interaction: discord.Interaction,
         button: discord.ui.Button,
     ):
-        actor = Actor.from_interaction(
-            interaction
-        )
-
-        try:
-            require_access(
-                actor,
-                self.character_id,
-                self.category,
-            )
-
-            await interaction.response.send_modal(
-                shop.ShopActionModal(
-                    self,
-                    "buy",
-                )
-            )
-
-        except (
-            ValueError,
-            InvalidState,
-            PermissionDenied,
-            sqlite3.Error,
-        ) as exc:
-            await interaction.response.send_message(
-                f"⚠️ {exc}",
-                ephemeral=True,
-            )
+        # Modal 必須是這次互動的第一個回覆，不能在送出前等待 Turso。
+        # 角色與商品資格會在表單提交後的交易內再次驗證。
+        if not self.category or self.category == "B09":
+            await interaction.response.send_message("請先選擇可購買的商品商店。", ephemeral=True)
+            return
+        await interaction.response.send_modal(shop.ShopActionModal(self, "buy"))
 
     # ======================================
     # 商品分頁
     # ======================================
 
-    async def move(
-        self,
-        interaction,
-        page,
-    ):
-        actor = Actor.from_interaction(
-            interaction
-        )
-
+    async def move(self, interaction, page):
+        # 商品清單有多次 Turso 查詢，必須先 ACK，再交給執行緒。
+        await interaction.response.defer()
+        actor = Actor.from_interaction(interaction)
         try:
-            content, view = make_store_screen(
-                actor,
-                self.character_id,
-                self.category,
-                page,
+            content, view = await asyncio.to_thread(
+                make_store_screen, actor, self.character_id, self.category, page
             )
-
-            await interaction.response.edit_message(
-                content=content,
-                view=view,
-            )
-
-        except (
-            ValueError,
-            InvalidState,
-            PermissionDenied,
-            sqlite3.Error,
-        ) as exc:
-            await interaction.response.send_message(
-                f"⚠️ {exc}",
-                ephemeral=True,
-            )
+            await interaction.edit_original_response(content=content, view=view)
+        except (ValueError, InvalidState, PermissionDenied, sqlite3.Error) as exc:
+            await interaction.followup.send(f"⚠️ {exc}", ephemeral=True)
+        except Exception:
+            LOG.exception("商城商品翻頁失敗：%s", self.category)
+            await interaction.followup.send("⚠️ 商品頁面讀取失敗，請查看 Render Logs。", ephemeral=True)
 
     @discord.ui.button(
         label="⬅️ 上一頁",
@@ -1618,42 +1590,24 @@ class ShopHome(discord.ui.View):
         style=discord.ButtonStyle.primary,
         row=3,
     )
-    async def back(
-        self,
-        interaction,
-        button,
-    ):
-        actor = Actor.from_interaction(
-            interaction
-        )
-
+    async def back(self, interaction, button):
+        await interaction.response.defer()
+        actor = Actor.from_interaction(interaction)
         try:
-            require_access(
-                actor,
-                self.character_id,
-            )
-
-            await interaction.response.edit_message(
-                content=home_text(
-                    self.character_id,
-                    self.guild_id,
-                    self._black_allowed(),
-                ),
-                view=__import__('modules.player_store_portal',fromlist=['ShopHubView']).ShopHubView(
-                    self.owner_id,self.character_id,self.guild_id,
-                ),
-            )
-
-        except (
-            ValueError,
-            PermissionDenied,
-            InvalidState,
-            sqlite3.Error,
-        ) as exc:
-            await interaction.response.send_message(
-                f"⚠️ {exc}",
-                ephemeral=True,
-            )
+            def build():
+                require_access(actor, self.character_id)
+                from modules.player_store_portal import ShopHubView
+                return (
+                    home_text(self.character_id, self.guild_id, self._black_allowed()),
+                    ShopHubView(self.owner_id, self.character_id, self.guild_id),
+                )
+            content, view = await asyncio.to_thread(build)
+            await interaction.edit_original_response(content=content, view=view)
+        except (ValueError, PermissionDenied, InvalidState, sqlite3.Error) as exc:
+            await interaction.followup.send(f"⚠️ {exc}", ephemeral=True)
+        except Exception:
+            LOG.exception("商城返回首頁失敗")
+            await interaction.followup.send("⚠️ 返回商城失敗，請查看 Render Logs。", ephemeral=True)
 
     # ======================================
     # 行動值快捷購買
