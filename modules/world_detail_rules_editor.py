@@ -86,6 +86,16 @@ class RuleHomeView(Guard):
 
 class RuleDetailView(Guard):
     def __init__(self,i,key):super().__init__(i);self.key=key
+    @discord.ui.button(label='📄 舊版人設單範本／欄位對應',style=discord.ButtonStyle.primary,row=2)
+    async def templates(self,i,b):
+        if self.key != 'character':
+            return await i.response.send_message('請先選擇角色規則分類。',ephemeral=True)
+        from modules.legacy_sheet_mapping import LegacyTemplateView, templates
+        rows=templates(i.guild_id)
+        await i.response.send_message(
+            f'📄 舊版人設單自動對照｜已登記 {len(rows)} 份空白範本\n'
+            '先貼範本連結及欄位清單；系統會對照舊版角色單，不明確的欄位由玩家回覆補正。',
+            view=LegacyTemplateView(i),ephemeral=True)
     @discord.ui.button(label='✏️ 修改各項規則',style=discord.ButtonStyle.primary)
     async def edit(self,i,b):await i.response.send_modal(EditModal(i.guild_id,self.key))
     @discord.ui.button(label='啟用／停用',style=discord.ButtonStyle.secondary)
