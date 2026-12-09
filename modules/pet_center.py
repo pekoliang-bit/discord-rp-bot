@@ -1181,9 +1181,9 @@ class EquipmentView(Guard):
 
 
 class PetSelectView(Guard):
-    def __init__(self, i, cid, page=0):
+    def __init__(self, i, cid, page=0, rows=None):
         super().__init__(i, cid)
-        rows = pet.list_pets(i.guild_id, cid)
+        rows = pet.list_pets(i.guild_id, cid) if rows is None else rows
         self.empty = not bool(rows)
         self.max_page = max(
             0, (len(rows) - 1) // PAGE_SIZE
@@ -2737,6 +2737,90 @@ class CharacterSelect(discord.ui.View):
             button.callback=admin;self.add_item(button)
 
 
+class OwnerPetOverviewView(discord.ui.View):
+    """群主完整只讀瀏覽：醫療與訓練可直接看項目價格，不需選寵物。"""
+    _SECTIONS = {
+        'purchase': ('🐾 寵物購買', '物種、品種、價格與必備用品；正式購買才需要角色。'),
+        'supplies': ('🛒 寵物用品', '用品分類、庫存與購物車；實際購買才會扣款。'),
+        'training_home': ('🏠 居家訓練', '依寵物品種使用的基礎訓練項目。'),
+        'training_pro': ('🎓 專業訓練', '專業課程、費用、時長與適用物種。'),
+        'missing': ('🔎 寵物協尋', '走失申報、協尋與尋回；實際登記需指定寵物。'),
+    }
+
+    def __init__(self, interaction):
+        super().__init__(timeout=600)
+        self.guild_id=interaction.guild_id
+        self.user_id=interaction.user.id
+        options=[discord.SelectOption(label=title,value=key) for key,(title,_) in self._SECTIONS.items()]
+        options.extend(discord.SelectOption(label='🩺 '+title,value='medical:'+key)
+                       for key,(title,_) in MEDICAL_GROUPS.items())
+        choose=discord.ui.Select(placeholder='群主｜瀏覽服務、課程與醫療價目（免選寵物）',options=options)
+
+        async def selected(i):
+            if i.guild is None or i.user.id != i.guild.owner_id or i.user.id!=self.user_id or i.guild_id!=self.guild_id:
+                return await i.response.send_message('只有本群建立者可使用完整預覽。',ephemeral=True)
+            await i.response.defer()
+            key=choose.values[0]
+            if key.startswith('medical:'):
+                group=key.split(':',1)[1]
+                title,codes=MEDICAL_GROUPS[group]
+                lines=[]
+                for code in codes:
+                    entry=medical.PRICES.get(code)
+                    if entry:
+                        lines.append(f'• {entry[0]}：{int(entry[1]):,} 金幣')
+                if not lines:
+                    lines=['臨床診斷、住院追蹤及病歷操作；實際執行時必須指定寵物。']
+                desc=f'🩺 **{title}｜群主唯讀價目表**\n'+'\n'.join(lines)
+            elif key=='training_home':
+                desc='🏠 **居家訓練｜群主唯讀預覽**\n'+'\n'.join(
+                    f'• {name}：培養 {info[0]}，目標條件 {info[1]}'
+                    for name,info in behaviour.SETTINGS['training'].items())
+            elif key=='training_pro':
+                desc='🎓 **專業訓練｜群主唯讀價目表**\n'+'\n'.join(
+                    f'• {name}：{price:,} 金幣／{hours} 小時'+(f'（{only}）' if only else '')
+                    for name,(price,hours,_,only) in professional.COURSES.items())
+            elif key=='purchase':
+                # 遠端資料庫 IO 移出 Discord 事件迴圈。
+                def load():
+                    with get_connection() as db:
+                        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rp_pet_catalog_v2'").fetchone():
+                            return []
+                        return [dict(r) for r in db.execute(
+                            "SELECT label,price FROM rp_pet_catalog_v2 WHERE guild_id=? AND kind='breed' ORDER BY species,price,code",
+                            (str(i.guild_id),))]
+                rows=await asyncio.to_thread(load)
+                desc='🐾 **寵物購買｜群主唯讀品種價格**\n'+'\n'.join(
+                    f'• {r["label"]}：{r["price"]:,} 金幣' for r in rows[:35])
+                if len(rows)>35:desc+=f'\n…其餘 {len(rows)-35} 項請到寵物商品管理查看。'
+            elif key=='supplies':
+                def load():
+                    with get_connection() as db:
+                        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rp_pet_catalog_v2'").fetchone():
+                            return []
+                        return [dict(r) for r in db.execute(
+                            "SELECT label,price FROM rp_pet_catalog_v2 WHERE guild_id=? AND kind='item' ORDER BY species,price,code",
+                            (str(i.guild_id),))]
+                rows=await asyncio.to_thread(load)
+                desc='🛒 **寵物用品｜群主唯讀價格**\n'+'\n'.join(
+                    f'• {r["label"]}：{r["price"]:,} 金幣' for r in rows[:35])
+                if len(rows)>35:desc+=f'\n…其餘 {len(rows)-35} 項請到寵物商品管理查看。'
+            else:
+                title,description=self._SECTIONS[key]
+                desc=f'{title}\n{description}'
+            desc=desc[:1840]+'\n\n🔎 預覽不會執行交易；正式操作須選擇合法持有的角色與寵物。'
+            await i.edit_original_response(content=desc,view=OwnerPetOverviewView(i))
+        choose.callback=selected
+        self.add_item(choose)
+        manage=discord.ui.Button(label='🔧 寵物及商品管理',style=discord.ButtonStyle.primary,row=1)
+        async def manage_click(i):
+            if not i.guild or i.user.id != i.guild.owner_id or i.user.id!=self.user_id:
+                return await i.response.send_message('只有本群建立者能進入此面板。',ephemeral=True)
+            return await i.response.send_message('🔧 寵物及商品管理',view=AdminView(),ephemeral=True)
+        manage.callback=manage_click
+        self.add_item(manage)
+
+
 class StaffPetPreviewView(discord.ui.View):
     """管理員未啟用角色時，仍可查看所有寵物服務分類。"""
     def __init__(self, interaction):
@@ -2789,36 +2873,38 @@ class PetCenter(commands.Cog):
     async def pet_center(self, i: discord.Interaction):
         if not i.guild:
             return await i.response.send_message(
-                '僅限伺服器使用。',
-                ephemeral=True
+                '僅限伺服器使用。'
             )
 
-        rows = await asyncio.to_thread(
-            mine, i.guild_id, i.user.id
-        )
+        await i.response.defer(ephemeral=True, thinking=True)
+        # 群組建立者不需要角色，即可查看所有寵物中心分類與管理入口。
+        # 但不因此取得玩家寵物的治療、訓練、扣款操作權。
+        if i.user.id == i.guild.owner_id:
+            return await i.edit_original_response(
+                content='🐾 **寵物中心｜群主完整預覽**\n可直接檢視購買、用品、醫療、訓練及協尋分類，不需要先選寵物。',
+                view=OwnerPetOverviewView(i))
+
+        rows = await asyncio.to_thread(mine, i.guild_id, i.user.id)
 
         if not rows:
             if staff(i):
                 # 管理員尚未啟用角色也能瀏覽服務與商品管理；
                 # 玩家交易仍需自己的角色，絕不能使用虛構的角色 ID。
-                return await i.response.send_message(
-                    '🐾 **寵物中心｜管理員預覽**\n'
+                return await i.edit_original_response(
+                    content='🐾 **寵物中心｜管理員預覽**\n'
                     '服務：購買寵物、寵物用品商城、寵物醫療中心、'
                     '傷病治療、寵物訓練、寵物協尋。\n'
                     '🔧 可先進入商品管理。要實際測試購買與醫療，'
                     '請先啟用自己名下的角色。',
-                    view=StaffPetPreviewView(i),
-                    ephemeral=True
+                    view=StaffPetPreviewView(i)
                 )
-            return await i.response.send_message(
-                '請先啟用自己的角色。',
-                ephemeral=True
+            return await i.edit_original_response(
+                content='請先啟用自己的角色。'
             )
 
-        await i.response.send_message(
-            '🐾 請選擇角色。',
-            view=CharacterSelect(i, rows),
-            ephemeral=True
+        await i.edit_original_response(
+            content='🐾 請選擇角色。',
+            view=CharacterSelect(i, rows)
         )
 
     @tasks.loop(hours=1)
