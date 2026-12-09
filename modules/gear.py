@@ -59,11 +59,11 @@ def _slot(product):
     cat = str(product['category']).lower()
     if 'b03' in cat or '珠寶' in cat or '鐘錶' in cat:
         for term, slot in [
-            ('戒指','hand'), ('指環','hand'), ('耳環','ear'), ('耳釘','ear'),
-            ('耳墜','ear'), ('項鍊','neck'), ('項圈','neck'), ('頸鍊','neck'),
-            ('腕錶','wrist'), ('手錶','wrist'), ('手環','wrist'),
+            ('戒指','hand'), ('指環','hand'), ('鑽石戒','hand'), ('寶石戒','hand'), ('銀戒','hand'), ('耳環','ear'), ('耳釘','ear'),
+            ('耳墜','ear'), ('吊墜','neck'), ('鑽鍊','neck'), ('項鍊','neck'), ('項圈','neck'), ('頸鍊','neck'),
+            ('腕錶','wrist'), ('手錶','wrist'), ('懷錶','wrist'), ('典藏錶','wrist'), ('手環','wrist'),
             ('手鐲','wrist'), ('髮飾','head'), ('髮夾','head'),
-            ('皇冠','head'), ('髮冠','head'),
+            ('皇冠','head'), ('王冠','head'), ('珍珠冠','head'), ('典藏冠','head'), ('髮冠','head'), ('胸針','other'),
         ]:
             if term in name:
                 return slot
