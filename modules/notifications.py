@@ -1025,10 +1025,21 @@ class Notifications(commands.Cog):
                     )
 
             if not channel_id and row['kind'] == 'private':
-                from modules.character_forums import ensure_activated_forum
-                await ensure_activated_forum(
-                    self.bot, row['guild_id'], row['character_id']
-                )
+                with get_connection() as db:
+                    character = db.execute(
+                        'SELECT character_type,status FROM characters WHERE guild_id=? AND id=?',
+                        (str(row['guild_id']), int(row['character_id']))
+                    ).fetchone()
+                if character and character['status'] != 'deleted':
+                    if character['character_type'] == 'official_npc':
+                        # 官方 NPC 有獨立論壇分類；缺綁定時不建立一般玩家論壇。
+                        from modules.official_npc_channels import repair_official_npc_forums
+                        await repair_official_npc_forums(guild, limit=5)
+                    else:
+                        from modules.character_forums import ensure_activated_forum
+                        await ensure_activated_forum(
+                            self.bot, row['guild_id'], row['character_id']
+                        )
                 with get_connection() as db:
                     link = db.execute(
                         "SELECT notice_id FROM character_forum_links WHERE guild_id=? AND character_id=?",
