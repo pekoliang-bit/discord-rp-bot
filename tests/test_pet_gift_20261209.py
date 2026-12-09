@@ -41,7 +41,7 @@ def test_gift_limit_is_1_to_30_across_entrypoints():
     view = source('modules/character_view.py')
     assert 'if not 1 <= quantity <= 30:' in shop
     assert 'if not 1 <= quantity <= 30:' in multi
-    assert '30 if self.kind == "gift" else 10000' in shop
+    assert 'self.kind == "gift" and quantity > 30' in shop
     assert 'qty > (100 if self.kind == "batch" else 30)' in view
     assert '贈送數量（1～30）' in shop and '贈送數量（1～30）' in view
 
