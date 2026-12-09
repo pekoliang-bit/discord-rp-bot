@@ -1032,12 +1032,22 @@ async def notify_approved_character(bot, guild_id, character_id):
         return {"status": "deferred", "reason": result.get("reason", "forum_pending")}
     with get_connection() as db:
         row = db.execute(
-            "SELECT owner_id,name,status FROM characters WHERE guild_id=? AND id=?",
+            "SELECT owner_id,name,status,public_code FROM characters WHERE guild_id=? AND id=?",
             (str(guild_id), int(character_id))
         ).fetchone()
     if not row or row["status"] not in ("active", "approved"):
         return {"status": "deferred", "reason": "character_no_longer_approved"}
     link = forum_url(guild_id, result["forum_id"])
+    identity = str(row['public_code'] or '尚未核發（正式啟用後產生）')
+    try:
+        from modules.notifications import queue_notification
+        queue_notification(guild_id, 'private', 'role',
+            f'✅ 角色「{row["name"]}」已通過審核。身分證字號：{identity}。\n'
+            f'🔒 專屬論壇：{link}\n請確認「機器人使用」及「通知」固定帖子。',
+            character_id=character_id, priority='high',
+            dedupe_key=f'character-approved-notice:{guild_id}:{character_id}')
+    except Exception:
+        LOG.exception('角色 #%s 過審私人通知入列失敗', character_id)
     guild = bot.get_guild(int(guild_id))
     member = guild.get_member(int(row["owner_id"])) if guild else None
     if member is None and guild:
@@ -1050,7 +1060,7 @@ async def notify_approved_character(bot, guild_id, character_id):
     try:
         await member.send(
             f"✅ 你的角色 **{discord.utils.escape_markdown(str(row['name']))}** 已通過兩階段審核。\n"
-            f"🔒 角色私人論壇：{link}\n"
+            f"🪪 身分證字號：{identity}\n🔒 角色私人論壇：{link}\n"
             "論壇內已有通知、詢問、劇情討論、機器人使用四個帖子。\n"
             "請依原本流程確認正式啟用；通過審核並不代表已領取新人禮包。",
             allowed_mentions=discord.AllowedMentions.none(),
