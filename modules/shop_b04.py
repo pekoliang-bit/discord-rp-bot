@@ -1,681 +1,200 @@
-"""Discord RP｜B04 數位科技店。
+"""B04 數位科技 V2｜正式核准 50 件，與舊版 SKU 隔離。
 
-檔案：modules/shop_b04.py
-
-管理指令：
-/B04 匯入
-/B04 查詢
-
-每行格式：
-商品代碼|品牌|商品名稱|售價|類型|屬性|加成|次數
-
-消耗型：
-- 每件使用 3～6 次
-- 加成數值代表每次使用的永久加成
-- 次數歸零即從背包消失
-
-持有型：
-- 次數填 0
-- 本模組只記錄持有加成
-- 實際屬性計算須由後續模組整合
-
-所有商品每 1 點總加成，
-售價不得低於 300 金幣。
-
-本模組不建立第二個 /商城。
-不修改玩家現有物品及金幣。
+重新部署不重設限定庫存；舊商品停售但保留既有背包紀錄。
 """
-
 from __future__ import annotations
-
 import asyncio
 import logging
-import re
 import sqlite3
-
 import discord
 from discord import app_commands
 from discord.ext import commands
-
-from core.database import transaction
+from core.database import transaction, get_connection
 from modules import shop
-from modules.zzzz_item_durability import (
-    init_durability_tables,
-)
+from modules.zzzz_item_durability import init_durability_tables
 
 LOG = logging.getLogger(__name__)
+VERSION = 'B04-V2-20261209'
+CATEGORY = 'B04 數位科技店'
+# (商品代碼, 品牌, 名稱, 售價, 屬性加成, 使用次數, 限定)
+ITEMS = [
+    ('DT-001', '星雲科技', '磁吸充電線', 1800, '個人才藝', 2, 2, False),
+    ('DT-002', '聲域紀元', '入門有線耳機', 2500, '歌唱', 2, 2, False),
+    ('DT-003', '享樂主義', '迷你藍牙喇叭', 3300, '個人才藝', 2, 3, False),
+    ('DT-004', '零界工坊', '數位繪圖入門教材', 4200, '個人才藝', 2, 3, False),
+    ('DT-005', '星雲科技', '行動電源', 5200, '才智', 3, 3, False),
+    ('DT-006', '聲域紀元', '無線藍牙耳機', 6400, '歌唱', 3, 3, False),
+    ('DT-007', '零界工坊', '基礎程式設計課程', 7800, '才智', 3, 3, False),
+    ('DT-008', '享樂主義', '掌上型遊戲機', 9500, '個人才藝', 3, 4, False),
+    ('DT-009', '星雲科技', '入門智慧手機', 11500, '才智', 3, 4, False),
+    ('DT-010', '聲域紀元', '降噪頭戴耳機', 14000, '歌唱', 4, 4, False),
+    ('DT-011', '零界工坊', '剪輯基礎教學套組', 17000, '個人才藝', 4, 4, False),
+    ('DT-012', '星雲科技', '智慧運動手錶', 20500, '才智', 4, 4, False),
+    ('DT-013', '享樂主義', '家用遊戲主機', 25000, '個人才藝', 4, 5, False),
+    ('DT-014', '聲域紀元', '直播入門麥克風', 30000, '主持', 4, 5, False),
+    ('DT-015', '星雲科技', '多功能平板電腦', 36000, '才智', 5, 5, False),
+    ('DT-016', '零界工坊', '數位插畫進階課程', 43000, '個人才藝', 5, 5, False),
+    ('DT-017', '聲域紀元', '專業監聽耳機', 51000, '歌唱', 5, 5, False),
+    ('DT-018', '星雲科技', '高階智慧手機', 60000, '才智', 5, 6, False),
+    ('DT-019', '享樂主義', '沉浸式 VR 裝置', 70000, '個人才藝', 5, 6, False),
+    ('DT-020', '零界工坊', '資料分析進階教材', 82000, '才智', 6, 6, False),
+    ('DT-021', '聲域紀元', '直播音訊混音器', 95000, '主持', 6, 6, False),
+    ('DT-022', '星雲科技', '輕薄筆記型電腦', 110000, '才智', 6, 6, False),
+    ('DT-023', '零界工坊', '攝影後製專業課程', 128000, '個人才藝', 6, 7, False),
+    ('DT-024', '享樂主義', '高階遊戲主機套組', 148000, '個人才藝', 7, 7, False),
+    ('DT-025', '聲域紀元', '錄音室級 USB 麥克風', 170000, '歌唱', 7, 7, False),
+    ('DT-026', '星雲科技', '專業繪圖平板', 190000, '個人才藝', 7, 7, False),
+    ('DT-027', '零界工坊', '程式架構專業課程', 210000, '才智', 7, 7, False),
+    ('DT-028', '聲域紀元', '錄音介面控制台', 230000, '歌唱', 7, 8, False),
+    ('DT-029', '星雲科技', '旗艦數位單眼相機', 250000, '個人才藝', 7, 8, False),
+    ('DT-030', '享樂主義', '頂級遊戲電競套組', 270000, '個人才藝', 7, 8, False),
+    ('DT-031', '零界工坊', '高級影像剪輯課程', 290000, '個人才藝', 8, 8, False),
+    ('DT-032', '聲域紀元', '專業錄音室監聽套組', 310000, '歌唱', 8, 8, False),
+    ('DT-033', '星雲科技', '高效能工作筆電', 330000, '才智', 8, 8, False),
+    ('DT-034', '享樂主義', '沉浸式環繞音響系統', 350000, '歌唱', 8, 8, False),
+    ('DT-035', '零界工坊', '人工智慧應用教材', 375000, '才智', 8, 9, False),
+    ('DT-036', '聲域紀元', '專業直播聲學套組', 400000, '主持', 8, 9, False),
+    ('DT-037', '星雲科技', '旗艦攝影工作站', 425000, '個人才藝', 9, 9, False),
+    ('DT-038', '零界工坊', '高階數位創作課程', 450000, '個人才藝', 9, 9, False),
+    ('DT-039', '享樂主義', '全景 VR 娛樂系統', 475000, '個人才藝', 9, 9, False),
+    ('DT-040', '星雲科技', '專業影視後製電腦', 500000, '個人才藝', 9, 9, False),
+    ('DT-041', '聲域紀元', '錄音室全套控制系統', 530000, '歌唱', 9, 9, False),
+    ('DT-042', '零界工坊', '演算法研究訓練課程', 560000, '才智', 9, 10, False),
+    ('DT-043', '星雲科技', '專業電影攝影套組', 590000, '個人才藝', 10, 10, False),
+    ('DT-044', '享樂主義', '極致沉浸式娛樂艙', 620000, '個人才藝', 10, 10, False),
+    ('DT-045', '零界工坊', '頂級創作技術課程', 650000, '個人才藝', 10, 10, False),
+    ('DT-046', '聲域紀元', '旗艦錄音室主控台', 680000, '歌唱', 10, 10, False),
+    ('DT-047', '星雲科技', '星際概念手機', 710000, '才智', 10, 10, True),
+    ('DT-048', '享樂主義', '極光典藏遊戲主機', 740000, '個人才藝', 10, 10, True),
+    ('DT-049', '聲域紀元', '永恆聲學典藏套組', 770000, '歌唱', 10, 10, True),
+    ('DT-050', '零界工坊', '未來創作工作站', 800000, '個人才藝', 10, 10, True),
+]
+LIMITED = frozenset(x[0] for x in ITEMS if x[7])
+TABLE = 'rp_b04_v2_skus'
+OLD_TABLE = 'b04_catalog'
 
-BRANDS = {
-    "星雲科技": 13,
-    "享樂主義": 13,
-    "聲域紀元": 12,
-    "零界工坊": 12,
-}
+def validate():
+    if len(ITEMS) != 50 or len({x[0] for x in ITEMS}) != 50:
+        raise ValueError('必須有50件不同商品')
+    if [x[3] for x in ITEMS] != sorted(x[3] for x in ITEMS):
+        raise ValueError('商品價格必須由低到高')
+    if len(LIMITED) != 4:
+        raise ValueError('必須有四件限定商品')
+    if ITEMS[0][3] != 1800 or ITEMS[-1][3] != 800000:
+        raise ValueError('售價範圍與核准版本不符')
+    for sku, brand, name, price, stat, bonus, uses, limited in ITEMS:
+        if not (0 < len(name) <= 100 and price > 0):
+            raise ValueError(f'商品資料錯誤：{sku}')
+        if not (2 <= bonus <= 10 and 2 <= uses <= 10 and stat in {'個人才藝','歌唱','才智','主持'}): raise ValueError(f'{sku} 消耗商品錯誤')
 
-BRAND_ALIASES = {
-    "NEBULA TECH": "星雲科技",
-    "HEDONISM": "享樂主義",
-    "SONOVERSE": "聲域紀元",
-    "ZEROBOUND": "零界工坊",
-}
-
-CODE_PATTERN = re.compile(
-    r"^DT-(\d{3})$",
-    re.IGNORECASE,
-)
-
-MAX_PER_IMPORT = 50
-MIN_PRICE_PER_POINT = 300
-
-
-def initialize():
+def init_db():
     shop.init_shop_db()
     init_durability_tables()
-
     with transaction() as conn:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS b04_catalog (
-                guild_id TEXT NOT NULL,
-                sku TEXT NOT NULL,
-                product_id INTEGER NOT NULL,
-                brand TEXT NOT NULL,
-                item_type TEXT NOT NULL,
-                bonus_stat TEXT NOT NULL,
-                bonus_value INTEGER NOT NULL,
-                max_uses INTEGER NOT NULL,
-                PRIMARY KEY(guild_id, sku),
-                UNIQUE(guild_id, product_id)
-            )
-        """)
-
-
-def canonical_brand(value):
-    value = value.strip()
-
-    if value in BRANDS:
-        return value
-
-    return BRAND_ALIASES.get(
-        value.upper()
-    )
-
-
-def expected_brand(sku_number):
-    if 1 <= sku_number <= 13:
-        return "星雲科技"
-
-    if 14 <= sku_number <= 26:
-        return "享樂主義"
-
-    if 27 <= sku_number <= 38:
-        return "聲域紀元"
-
-    if 39 <= sku_number <= 50:
-        return "零界工坊"
-
-    return None
-
-
-def parse_items(text):
-    result = []
-    seen = set()
-
-    for line_no, raw in enumerate(
-        text.splitlines(),
-        start=1,
-    ):
-        line = raw.strip()
-
-        if not line or line.startswith("#"):
-            continue
-
-        fields = [
-            part.strip()
-            for part in line.split("|")
-        ]
-
-        if len(fields) != 8:
-            raise ValueError(
-                f"第 {line_no} 行格式不正確，"
-                "必須有 8 個欄位。"
-            )
-
-        (
-            sku,
-            brand_text,
-            name,
-            price_text,
-            kind,
-            stat,
-            bonus_text,
-            uses_text,
-        ) = fields
-
-        match = CODE_PATTERN.fullmatch(
-            sku
-        )
-
-        if match is None:
-            raise ValueError(
-                f"第 {line_no} 行的商品代碼不正確。"
-            )
-
-        number = int(
-            match.group(1)
-        )
-
-        if not 1 <= number <= 50:
-            raise ValueError(
-                "B04 只接受 DT-001 至 DT-050。"
-            )
-
-        sku = f"DT-{number:03d}"
-
-        if sku in seen:
-            raise ValueError(
-                f"{sku} 在這次匯入中重複。"
-            )
-
-        seen.add(sku)
-
-        brand = canonical_brand(
-            brand_text
-        )
-
-        if brand is None:
-            raise ValueError(
-                f"{sku} 的品牌不存在。"
-            )
-
-        if brand != expected_brand(number):
-            raise ValueError(
-                f"{sku} 的品牌與預定編號範圍不符。"
-            )
-
-        if not 1 <= len(name) <= 100:
-            raise ValueError(
-                f"{sku} 的名稱不合法。"
-            )
-
-        if not 1 <= len(stat) <= 60:
-            raise ValueError(
-                f"{sku} 的屬性不合法。"
-            )
-
-        try:
-            price = int(price_text)
-            bonus = int(bonus_text)
-            uses = int(uses_text)
-        except ValueError:
-            raise ValueError(
-                f"{sku} 的價格、加成與次數"
-                "必須填寫整數。"
-            ) from None
-
-        if price <= 0 or bonus <= 0:
-            raise ValueError(
-                f"{sku} 的價格及加成"
-                "必須大於零。"
-            )
-
-        if kind == "消耗":
-            if not 3 <= uses <= 6:
-                raise ValueError(
-                    f"{sku} 只能使用 3～6 次。"
-                )
-
-            effect_kind = "instant"
-            total_bonus = bonus * uses
-
-        elif kind == "持有":
-            if uses != 0:
-                raise ValueError(
-                    f"{sku} 是持有型商品，"
-                    "次數必須填 0。"
-                )
-
-            effect_kind = "none"
-            total_bonus = bonus
-
-        else:
-            raise ValueError(
-                f"{sku} 的類型只能填"
-                "「消耗」或「持有」。"
-            )
-
-        minimum_price = (
-            total_bonus * MIN_PRICE_PER_POINT
-        )
-
-        if price < minimum_price:
-            raise ValueError(
-                f"{sku} 的價格不足。\n"
-                f"總加成：{total_bonus} 點\n"
-                f"最低售價：{minimum_price:,} 金幣\n"
-                f"實際售價：{price:,} 金幣"
-            )
-
-        result.append({
-            "sku": sku,
-            "brand": brand,
-            "name": name,
-            "price": price,
-            "kind": kind,
-            "stat": stat,
-            "bonus": bonus,
-            "uses": uses,
-            "effect_kind": effect_kind,
-        })
-
-    if not result:
-        raise ValueError(
-            "沒有找到可匯入的商品。"
-        )
-
-    if len(result) > MAX_PER_IMPORT:
-        raise ValueError(
-            "每次最多匯入 50 件商品。"
-        )
-
-    return result
-
-
-def import_products(guild_id, text):
-    guild_id = str(guild_id)
-    items = parse_items(text)
-
-    with transaction() as conn:
-        # 同一批資料全部驗證後才寫入。
-        existing = {
-            row["sku"]
-            for row in conn.execute(
-                """
-                SELECT sku
-                FROM b04_catalog
-                WHERE guild_id=?
-                """,
-                (guild_id,),
-            ).fetchall()
-        }
-
-        duplicates = [
-            item["sku"]
-            for item in items
-            if item["sku"] in existing
-        ]
-
-        if duplicates:
-            raise ValueError(
-                "以下商品已經上架，整批取消："
-                + "、".join(duplicates)
-            )
-
-        current_count = len(existing)
-
-        if current_count + len(items) > 50:
-            raise ValueError(
-                "B04 最多只能建立 50 件商品。"
-            )
-
-        created_at = shop.utc_now()
-
-        for item in items:
-            description = (
-                f"B04 數位科技｜"
-                f"{item['brand']}｜"
-                f"{item['sku']}｜"
-                f"{item['kind']}型"
-            )
-
-            cursor = conn.execute(
-                """
-                INSERT INTO shop_products (
-                    guild_id,
-                    name,
-                    category,
-                    description,
-                    price,
-                    stock,
-                    scope,
-                    effect_kind,
-                    effect_stat,
-                    effect_value,
-                    effect_context,
-                    active,
-                    created_at,
-                    updated_at
-                )
-                VALUES (
-                    ?,?,?,?,?,?,?,?,?,?,?,1,?,?
-                )
-                """,
-                (
-                    guild_id,
-                    item["name"],
-                    f"B04-{item['brand']}",
-                    description,
-                    item["price"],
-                    None,
-                    "public",
-                    item["effect_kind"],
-                    (
-                        item["stat"]
-                        if item["kind"] == "消耗"
-                        else None
-                    ),
-                    (
-                        item["bonus"]
-                        if item["kind"] == "消耗"
-                        else 0
-                    ),
-                    None,
-                    created_at,
-                    created_at,
-                ),
-            )
-
-            product_id = cursor.lastrowid
-
-            conn.execute(
-                """
-                INSERT INTO b04_catalog (
-                    guild_id,
-                    sku,
-                    product_id,
-                    brand,
-                    item_type,
-                    bonus_stat,
-                    bonus_value,
-                    max_uses
-                )
-                VALUES (?,?,?,?,?,?,?,?)
-                """,
-                (
-                    guild_id,
-                    item["sku"],
-                    product_id,
-                    item["brand"],
-                    item["kind"],
-                    item["stat"],
-                    item["bonus"],
-                    item["uses"],
-                ),
-            )
-
-            if item["kind"] == "消耗":
-                conn.execute(
-                    """
-                    INSERT INTO item_use_settings (
-                        guild_id,
-                        product_id,
-                        category_code,
-                        max_uses
-                    )
-                    VALUES (?,?,?,?)
-                    """,
-                    (
-                        guild_id,
-                        product_id,
-                        "B04",
-                        item["uses"],
-                    ),
-                )
-
-    consumables = sum(
-        item["kind"] == "消耗"
-        for item in items
-    )
-
-    persistent = len(items) - consumables
-
-    return (
-        "✅ **B04 數位科技上架成功**\n\n"
-        f"新增商品：{len(items)} 件\n"
-        f"消耗型商品：{consumables} 件\n"
-        f"持有型商品：{persistent} 件\n\n"
-        "消耗品已登記 3～6 次使用限制。\n"
-        "次數歸零後，商品將消失。\n\n"
-        "持有型商品尚待整合"
-        "實際屬性加成。"
-    )
-
-
-def status(guild_id):
-    guild_id = str(guild_id)
-
-    with transaction() as conn:
-        rows = conn.execute(
-            """
-            SELECT
-                c.sku,
-                c.brand,
-                c.item_type,
-                c.bonus_stat,
-                c.bonus_value,
-                c.max_uses,
-                p.name,
-                p.price
-            FROM b04_catalog AS c
-            JOIN shop_products AS p
-              ON p.guild_id=c.guild_id
-             AND p.id=c.product_id
-            WHERE c.guild_id=?
-            ORDER BY c.sku
-            """,
-            (guild_id,),
-        ).fetchall()
-
-    if not rows:
-        return (
-            "📱 B04 數位科技店"
-            "尚未匯入商品。"
-        )
-
-    lines = [
-        "📱 **B04 數位科技店**",
-        f"已登記：{len(rows)}/50 件",
-        "",
-    ]
-
-    for row in rows:
-        mode = (
-            f"{row['max_uses']} 次"
-            if row["item_type"] == "消耗"
-            else "持有型"
-        )
-
-        next_line = (
-            f"{row['sku']}｜"
-            f"{row['name']}｜"
-            f"{mode}"
-        )
-
-        if sum(
-            len(line) + 1 for line in lines
-        ) + len(next_line) > 1750:
-            lines.append(
-                "其餘商品請至商城查看。"
-            )
-            break
-
-        lines.append(next_line)
-
-    return "\n".join(lines)
-
-
-def require_owner(interaction):
-    if (
-        interaction.guild is None
-        or interaction.user.id
-        != interaction.guild.owner_id
-    ):
-        raise ValueError(
-            "僅限伺服器群主批量上架 B04 商品。"
-        )
-
-
-class B04Modal(discord.ui.Modal):
-    def __init__(self):
-        super().__init__(
-            title="B04 數位科技商品匯入",
-            timeout=300,
-        )
-
-        self.data = discord.ui.TextInput(
-            label="每行填寫一件商品",
-            style=discord.TextStyle.paragraph,
-            placeholder=(
-                "DT-001|星雲科技|商品名稱"
-                "|6000|消耗|才智|5|4"
-            ),
-            required=True,
-            max_length=4000,
-        )
-
-        self.add_item(self.data)
-
-    async def on_submit(self, interaction):
-        try:
-            require_owner(interaction)
-
-        except ValueError as exc:
-            await interaction.response.send_message(
-                f"⚠️ {exc}",
-                ephemeral=True,
-            )
-            return
-
-        await interaction.response.defer(
-            ephemeral=True
-        )
-
-        try:
-            message = await asyncio.to_thread(
-                import_products,
-                interaction.guild_id,
-                str(self.data.value),
-            )
-
-        except (ValueError, sqlite3.Error) as exc:
-            message = (
-                f"⚠️ 匯入失敗：{exc}\n"
-                "本次未新增任何商品。"
-            )
-
-        except Exception:
-            LOG.exception(
-                "B04 商品批量匯入失敗"
-            )
-            message = (
-                "⚠️ 發生系統錯誤，"
-                "請檢查 Railway 日誌。"
-            )
-
-        await interaction.followup.send(
-            message[:1900],
-            ephemeral=True,
-        )
-
-
-class B04Shop(commands.Cog):
-    group = app_commands.Group(
-        name="b04",
-        description="B04 數位科技商品管理",
-        guild_only=True,
-    )
-
-    def __init__(self, bot):
-        self.bot = bot
-
-    async def cog_load(self):
-        await asyncio.to_thread(
-            initialize
-        )
-
-    @group.command(
-        name="匯入",
-        description="群主批量上架 B04 商品",
-    )
-    async def import_command(
-        self,
-        interaction: discord.Interaction,
-    ):
-        try:
-            require_owner(interaction)
-
-        except ValueError as exc:
-            await interaction.response.send_message(
-                f"⚠️ {exc}",
-                ephemeral=True,
-            )
-            return
-
-        await interaction.response.send_modal(
-            B04Modal()
-        )
-
-    @group.command(
-        name="查詢",
-        description="查看 B04 商品上架進度",
-    )
-    async def status_command(
-        self,
-        interaction: discord.Interaction,
-    ):
-        await interaction.response.defer(
-            ephemeral=True
-        )
-
-        try:
-            result = await asyncio.to_thread(
-                status,
-                interaction.guild_id,
-            )
-
-        except Exception:
-            LOG.exception(
-                "B04 商品查詢失敗"
-            )
-            result = (
-                "⚠️ 查詢失敗，"
-                "請檢查 Railway 日誌。"
-            )
-
-        await interaction.followup.send(
-            result[:1900],
-            ephemeral=True,
-        )
-
-
-async def setup(bot: commands.Bot):
-    await bot.add_cog(
-        B04Shop(bot)
-    )
-
-    LOG.info(
-        "B04 數位科技商品管理模組已載入。"
-    )
-
-
-# ====== 可覆寫的娛樂商品預設（只補缺漏，不修改已上架商品） ======
-def import_catalog(guild_id):
-    from pathlib import Path
-    template = (Path(__file__).resolve().parent.parent / 'assets' /
-                'shop_defaults' / 'b04_default.txt')
-    if not template.exists():
-        raise FileNotFoundError(f'缺少商品預設：{template}')
-    raw = template.read_text(encoding='utf-8')
-    lines = [line.strip() for line in raw.splitlines()
-             if line.strip() and not line.lstrip().startswith('#')]
-    parsed = parse_items('\n'.join(lines))
-    initialize()
+        conn.execute(f'''CREATE TABLE IF NOT EXISTS {TABLE} (
+            guild_id TEXT NOT NULL, sku TEXT NOT NULL,
+            product_id INTEGER NOT NULL,
+            PRIMARY KEY (guild_id, sku), UNIQUE(guild_id, product_id))''')
+        conn.execute('DROP TRIGGER IF EXISTS rp_b04_price_floor')
+
+def seed_guild(guild_id):
+    validate()
     gid = str(guild_id)
+    init_db()
     with transaction() as conn:
-        existing = {row['sku'] for row in conn.execute(
-            'SELECT sku FROM b04_catalog WHERE guild_id=?', (gid,))}
-    missing = [line for line, item in zip(lines, parsed)
-               if item['sku'] not in existing]
-    if not missing:
-        return '✅ B04 預設已齊全，沒有覆蓋既有商品及管理員修改。'
-    result = import_products(gid, '\n'.join(missing))
-    return f'🎁 B04 娛樂預設補貨：本次新增 {len(missing)} 件；已存在 {len(existing)} 件。\n{result}'
+        # 歷史商品停售；不刪任何舊背包或使用次數紀錄。
+        conn.execute('''UPDATE shop_products SET active=0, updated_at=CURRENT_TIMESTAMP
+            WHERE guild_id=? AND active=1 AND (
+                category LIKE ? OR description LIKE ?
+            ) AND description NOT LIKE ?''',
+            (gid, 'B04%', 'B04%', VERSION + '%'))
+        for sku, brand, name, price, stat, bonus, uses, limited in ITEMS:
+            old = conn.execute(f'''SELECT p.id, p.description FROM {TABLE} m
+                JOIN shop_products p ON p.guild_id=m.guild_id AND p.id=m.product_id
+                WHERE m.guild_id=? AND m.sku=?''', (gid,sku)).fetchone()
+            if old and str(old['description'] or '').startswith(VERSION):
+                continue
+            if old:
+                conn.execute('UPDATE shop_products SET active=0 WHERE guild_id=? AND id=?', (gid,old['id']))
+                conn.execute(f'DELETE FROM {TABLE} WHERE guild_id=? AND sku=?', (gid,sku))
+            description = f'{VERSION}｜{sku}｜{brand}｜' + (f'每次使用{stat} +{bonus}；可使用 {uses} 次；次數耗盡即消失。')
+            cursor = conn.execute('''INSERT INTO shop_products (
+                guild_id,name,category,description,price,stock,scope,
+                effect_kind,effect_stat,effect_value,effect_context,
+                active,created_at,updated_at) VALUES (?,?,?,?,?,?,'public',?,?,?,?,1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)''',
+                (gid,name,CATEGORY,description,price,0 if limited else None,
+                 'instant',stat,bonus,None))
+            pid = int(cursor.lastrowid)
+            conn.execute(f'INSERT INTO {TABLE} (guild_id,sku,product_id) VALUES (?,?,?)', (gid,sku,pid))
+            conn.execute('''INSERT INTO item_use_settings (guild_id,product_id,category_code,max_uses) VALUES (?,?,?,?)''', (gid,pid,'B04',uses))
+
+def get_catalog(guild_id, page=0):
+    with get_connection() as conn:
+        rows = conn.execute(f'''SELECT m.sku,p.name,p.price,p.effect_stat,p.effect_value,p.stock,u.max_uses
+            FROM {TABLE} m JOIN shop_products p ON p.guild_id=m.guild_id AND p.id=m.product_id
+            LEFT JOIN item_use_settings u ON u.guild_id=p.guild_id AND u.product_id=p.id
+            WHERE m.guild_id=? AND p.active=1 AND p.description LIKE ?
+            ORDER BY p.price ASC,m.sku ASC''', (str(guild_id),VERSION+'%')).fetchall()
+    last=max(0,(len(rows)-1)//8)
+    page=min(max(0,int(page)),last)
+    lines=[f'📱 {CATEGORY}｜{len(rows)} 件｜第 {page+1}/{last+1} 頁']
+    for row in rows[page*8:page*8+8]:
+        effect = f"{row['effect_stat']} +{row['effect_value']}／次，{row['max_uses']} 次"
+        stock='無限庫存' if row['stock'] is None else f"限定庫存 {row['stock']}"
+        lines.append(f"{row['sku']}｜{row['name']}｜{row['price']:,} 金幣｜{effect}｜{stock}")
+    return '\n'.join(lines),page,last
+
+def set_limited_stock(guild_id,sku,amount):
+    sku=str(sku).upper().strip()
+    if sku not in LIMITED or type(amount) is not int or amount<0:
+        raise ValueError('只可設定四件限定商品；數量須為非負整數。')
+    gid=str(guild_id)
+    with transaction() as conn:
+        cursor=conn.execute(f'''UPDATE shop_products SET stock=?,updated_at=CURRENT_TIMESTAMP
+          WHERE guild_id=? AND id=(SELECT product_id FROM {TABLE} WHERE guild_id=? AND sku=?)''',
+          (amount,gid,gid,sku))
+        if cursor.rowcount!=1:
+            raise ValueError('尚未上架該商品。')
+
+class ShopCog(commands.Cog):
+    group=app_commands.Group(name='b04',description='B04 數位科技管理',guild_only=True)
+    def __init__(self,bot): self.bot=bot
+    async def cog_load(self): await asyncio.to_thread(init_db)
+    @commands.Cog.listener()
+    async def on_ready(self):
+        for guild in self.bot.guilds:
+            try: await asyncio.to_thread(seed_guild,guild.id)
+            except Exception: LOG.exception('b04 自動上架失敗 guild=%s',guild.id)
+    @group.command(name='上架',description='群主核對並上架核准的50件商品')
+    async def publish(self,interaction:discord.Interaction):
+        if not interaction.guild or interaction.user.id!=interaction.guild.owner_id:
+            await interaction.response.send_message('只有群主可上架。',ephemeral=True);return
+        await interaction.response.defer(ephemeral=True)
+        try:
+            await asyncio.to_thread(seed_guild,interaction.guild_id)
+            message='✅ 已核對 b04 正式50件商品。限定款初始缺貨，請另設庫存。'
+        except Exception:
+            LOG.exception('b04 上架失敗');message='⚠️ 上架失敗，請查看 Render Logs。'
+        await interaction.followup.send(message,ephemeral=True)
+    @group.command(name='查詢',description='依售價從低到高查詢商品')
+    async def query(self,interaction:discord.Interaction,頁數:int=1):
+        await interaction.response.defer(ephemeral=True)
+        try: result,_,_=await asyncio.to_thread(get_catalog,interaction.guild_id,max(0,頁數-1))
+        except Exception:
+            LOG.exception('b04 查詢失敗');result='⚠️ 查詢失敗，請查看 Render Logs。'
+        await interaction.followup.send(result[:1900],ephemeral=True)
+    @group.command(name='庫存',description='群主設定限定款庫存')
+    @app_commands.describe(商品代碼='四件限定款的代碼',數量='現有可販售數量')
+    async def stock(self,interaction:discord.Interaction,商品代碼:str,數量:int):
+        if not interaction.guild or interaction.user.id!=interaction.guild.owner_id:
+            await interaction.response.send_message('只有群主可設定庫存。',ephemeral=True);return
+        await interaction.response.defer(ephemeral=True)
+        try:
+            await asyncio.to_thread(set_limited_stock,interaction.guild_id,商品代碼,數量)
+            result=f'✅ {商品代碼.upper()} 庫存已設定為 {數量}。'
+        except ValueError as exc: result=f'⚠️ {exc}'
+        except Exception:
+            LOG.exception('b04 庫存操作失敗');result='⚠️ 庫存操作失敗，請查看 Render Logs。'
+        await interaction.followup.send(result,ephemeral=True)
+
+async def setup(bot): await bot.add_cog(ShopCog(bot))
