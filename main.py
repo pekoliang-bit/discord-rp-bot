@@ -42,18 +42,42 @@ from core.config import (
 )
 from core.database import init_db
 from core.render_health import start_health_server, stop_health_server, set_discord_ready
-from core.prelaunch_gate import is_open, may_use_system, allow_component, LOCKED_TEXT
+from core.prelaunch_gate import (
+    is_open, may_use_system, allow_component, LOCKED_TEXT,
+    is_management_actor, is_beta_player,
+)
+
+
+async def _may_use_system_without_blocking(interaction):
+    """Check fast in-memory roles first; only query Turso in a thread if needed.
+
+    This runs BEFORE the slash-command callback. A synchronous is_open() here
+    blocked the Discord event loop and caused 'application did not respond'.
+    """
+    if is_management_actor(interaction) or is_beta_player(interaction):
+        return True
+    guild_id = getattr(interaction, 'guild_id', None)
+    if guild_id is None:
+        return False
+    return await asyncio.wait_for(asyncio.to_thread(is_open, guild_id), timeout=2.0)
 
 
 class LaunchAwareTree(app_commands.CommandTree):
-    """Global Slash command entry gate, including previously synced commands."""
+    """Global slash command entry gate, including previously synced commands."""
     async def interaction_check(self, interaction):
-        if may_use_system(interaction):
-            return True
         if getattr(interaction.command, 'name', None) in ('登記', '官方'):
             return True
+        try:
+            if await _may_use_system_without_blocking(interaction):
+                return True
+        except Exception:
+            LOG.exception('斜線指令開群權限檢查失敗／逾時: guild=%s', interaction.guild_id)
+            if not interaction.response.is_done():
+                await interaction.response.send_message(
+                    '⚠️ 開群權限檢查暫時無法完成，請稍後再試。', ephemeral=True)
+            return False
         if not interaction.response.is_done():
-            await interaction.response.send_message(LOCKED_TEXT,ephemeral=True)
+            await interaction.response.send_message(LOCKED_TEXT, ephemeral=True)
         return False
 
 
@@ -65,9 +89,16 @@ def install_component_prelaunch_gate():
     original_modal = discord.ui.Modal._scheduled_task
 
     async def guarded_view(self, item, interaction):
-        if not allow_component(interaction,item=item):
+        try:
+            permitted = await _may_use_system_without_blocking(interaction)
+        except Exception:
+            LOG.exception('按鈕開群權限檢查失敗／逾時: guild=%s', interaction.guild_id)
             if not interaction.response.is_done():
-                await interaction.response.send_message(LOCKED_TEXT,ephemeral=True)
+                await interaction.response.send_message('⚠️ 權限查詢暫時失敗，請稍後再試。', ephemeral=True)
+            return
+        if not permitted:
+            if not interaction.response.is_done():
+                await interaction.response.send_message(LOCKED_TEXT, ephemeral=True)
             return
         return await original_view(self,item,interaction)
 
@@ -77,7 +108,14 @@ def install_component_prelaunch_gate():
         Modern discord.py passes (interaction, components, namespace).
         The old two-argument wrapper raised TypeError before on_submit ran.
         """
-        if not allow_component(interaction, modal=self):
+        try:
+            permitted = await _may_use_system_without_blocking(interaction)
+        except Exception:
+            LOG.exception('表單開群權限檢查失敗／逾時: guild=%s', interaction.guild_id)
+            if not interaction.response.is_done():
+                await interaction.response.send_message('⚠️ 權限查詢暫時失敗，請稍後再試。', ephemeral=True)
+            return
+        if not permitted:
             if not interaction.response.is_done():
                 await interaction.response.send_message(LOCKED_TEXT, ephemeral=True)
             return
@@ -109,7 +147,8 @@ def install_scheduler_prelaunch_gate():
             async def guarded(self,*cb_args,**cb_kwargs):
                 client=getattr(self,'bot',None)
                 if client is None or not getattr(client,'guilds',None):return
-                if any(not is_open(g.id) for g in client.guilds):return
+                statuses = await asyncio.gather(*(asyncio.to_thread(is_open, g.id) for g in client.guilds))
+                if not all(statuses): return
                 return await callback(self,*cb_args,**cb_kwargs)
             return decorate(guarded)
         return outer
