@@ -304,6 +304,10 @@ def buy(
             product_id,
             quantity,
         )
+        if total >= 1:
+            from core.invoice_v1 import issue_invoice
+            issue_invoice(conn, actor.guild_id, character_id,
+                          'official_shop', key, int(total))
 
         return (
             f"✅ 購買 {item['name']} ×{quantity}\n"
