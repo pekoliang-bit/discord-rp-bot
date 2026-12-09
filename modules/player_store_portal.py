@@ -125,6 +125,19 @@ def decide_application(actor,shop_id,app_id,approve):
           ('accepted' if approve else 'rejected',actor.guild_id,int(app_id)))
 
 
+async def _deferred_edit(i, build, *, error_label='玩家商店載入失敗'):
+    """先 ACK 再載入 Turso，保持原本訊息的 View 互動。"""
+    import asyncio
+    import logging
+    await i.response.defer()
+    try:
+        content, view = await asyncio.to_thread(build)
+        await i.edit_original_response(content=content, view=view)
+    except Exception:
+        logging.getLogger(__name__).exception(error_label)
+        await i.followup.send('⚠️ 商店載入失敗，請查看 Render Logs。', ephemeral=True)
+
+
 async def _error(i, error):
     msg=f'⚠️ {str(error)[:1700]}'
     if i.response.is_done(): await i.followup.send(msg,ephemeral=True)
@@ -141,8 +154,9 @@ class ShopPicker(discord.ui.Select):
     async def callback(self,i):
         item=self.rows.get(self.values[0]);actor=Actor.from_interaction(i)
         if not item:return await _error(i,'商鋪清單失效，請重新開啟。')
-        await i.response.edit_message(content=detail_text(i.guild_id,item['id']),
-            view=StoreDetail(actor,item['id'],self.view.character_id))
+        await _deferred_edit(i, lambda: (
+            detail_text(i.guild_id, item['id']),
+            StoreDetail(actor, item['id'], self.view.character_id)))
 
 
 class StoreList(discord.ui.View):
@@ -156,6 +170,10 @@ class StoreList(discord.ui.View):
         self.previous.disabled=self.page==0
         self.next_page.disabled=(self.page+1)*25>=len(self.rows)
 
+    def _list_page(self, page):
+        v = StoreList(self.actor, self.character_id, page)
+        return list_text(v), v
+
     async def interaction_check(self,i):
         if str(i.user.id)!=str(self.actor.user_id) or str(i.guild_id)!=str(self.actor.guild_id):
             await _error(i,'這不是你的商鋪介面。');return False
@@ -163,13 +181,11 @@ class StoreList(discord.ui.View):
 
     @discord.ui.button(label='◀ 上一頁',row=1)
     async def previous(self,i,b):
-        v=StoreList(self.actor,self.character_id,self.page-1)
-        await i.response.edit_message(content=list_text(v),view=v)
+        await _deferred_edit(i, lambda: self._list_page(self.page-1))
 
     @discord.ui.button(label='下一頁 ▶',row=1)
     async def next_page(self,i,b):
-        v=StoreList(self.actor,self.character_id,self.page+1)
-        await i.response.edit_message(content=list_text(v),view=v)
+        await _deferred_edit(i, lambda: self._list_page(self.page+1))
 
     @discord.ui.button(label='⬅ 返回商城',row=2)
     async def back(self,i,b):
@@ -200,8 +216,10 @@ class ProductSelect(discord.ui.Select):
         super().__init__(placeholder='選擇要購買的商品',row=0,options=[discord.SelectOption(
             label=p['name'][:100],value=str(p['id']),description=f"{p['price']:,} 金幣") for p in products[:25]])
     async def callback(self,i):
-        self.view.product_id=int(self.values[0]);await i.response.edit_message(
-            content=detail_text(i.guild_id,self.view.shop_id)+f'\n\n✅ 已選擇商品，按「購買」繼續。',view=self.view)
+        self.view.product_id = int(self.values[0])
+        await _deferred_edit(i, lambda: (
+            detail_text(i.guild_id, self.view.shop_id) + '\n\n✅ 已選擇商品，按「購買」繼續。',
+            self.view))
 
 
 class BuyModal(discord.ui.Modal,title='購買玩家商鋪商品'):
@@ -210,8 +228,12 @@ class BuyModal(discord.ui.Modal,title='購買玩家商鋪商品'):
         super().__init__();self.actor=actor;self.cid=cid;self.pid=product_id
     async def on_submit(self,i):
         try:
-            result=storefront.purchase(self.actor,self.cid,self.pid,int(str(self.quantity)),f'player-store:{i.id}')
-            await i.response.send_message(str(result),ephemeral=True)
+            import asyncio
+            quantity = int(str(self.quantity))
+            await i.response.defer(ephemeral=True, thinking=True)
+            result = await asyncio.to_thread(
+                storefront.purchase, self.actor, self.cid, self.pid, quantity, f'player-store:{i.id}')
+            await i.followup.send(str(result), ephemeral=True)
         except Exception as exc:await _error(i,exc)
 
 
@@ -220,8 +242,10 @@ class JobSelect(discord.ui.Select):
         super().__init__(placeholder='選擇要應徵的職位',row=1,options=[discord.SelectOption(
             label=x['title'][:100],value=str(x['id']),description=f"薪水 {x['salary']:,}／{x['pay_cycle_days']} 天") for x in items[:25]])
     async def callback(self,i):
-        self.view.job_id=int(self.values[0]);await i.response.edit_message(
-            content=detail_text(i.guild_id,self.view.shop_id)+'\n\n✅ 已選擇職缺，按「送出應徵」繼續。',view=self.view)
+        self.view.job_id = int(self.values[0])
+        await _deferred_edit(i, lambda: (
+            detail_text(i.guild_id, self.view.shop_id) + '\n\n✅ 已選擇職缺，按「送出應徵」繼續。',
+            self.view))
 
 
 class StoreDetail(discord.ui.View):
@@ -257,13 +281,13 @@ class StoreDetail(discord.ui.View):
 
     @discord.ui.button(label='🏬 店家管理',row=3)
     async def owner_tools(self,i,b):
-        view=OwnerPanel(self.actor,self.shop_id,self.cid)
-        await i.response.edit_message(content='🏬 **店家管理**｜上架、改價與招聘',view=view)
+        await _deferred_edit(i, lambda: (
+            '🏬 **店家管理**｜上架、改價與招聘',
+            OwnerPanel(self.actor, self.shop_id, self.cid)))
 
     @discord.ui.button(label='⬅ 返回玩家商鋪',row=3)
     async def back(self,i,b):
-        v=StoreList(self.actor,self.cid)
-        await i.response.edit_message(content=list_text(v),view=v)
+        await _deferred_edit(i, lambda: _build_player_store_list(self.actor, self.cid))
 
 
 class AddProduct(discord.ui.Modal,title='店家上架新商品'):
@@ -381,13 +405,19 @@ class OwnerEditPanel(discord.ui.View):
     async def back(self,i,b):await i.response.edit_message(content='🏬 店家管理',view=OwnerPanel(self.actor,self.sid,self.cid))
 
 
-async def show_store_list(i,character_id):
+async def show_store_list(i, character_id):
     from modules import player_shops
-    player_shops.initialize();storefront.initialize_storefront();initialize()
-    actor=Actor.from_interaction(i)
-    v=StoreList(actor,character_id)
-    if i.response.is_done():await i.followup.send(list_text(v),view=v,ephemeral=True)
-    else:await i.response.edit_message(content=list_text(v),view=v)
+    actor = Actor.from_interaction(i)
+    await _deferred_edit(i, lambda: _build_player_store_list(actor, character_id))
+
+
+def _build_player_store_list(actor, character_id):
+    from modules import player_shops
+    player_shops.initialize()
+    storefront.initialize_storefront()
+    initialize()
+    v = StoreList(actor, character_id)
+    return list_text(v), v
 
 
 class ShopHubView(ShopHome):
