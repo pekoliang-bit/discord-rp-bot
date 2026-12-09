@@ -1723,11 +1723,8 @@ class ShopActionModal(discord.ui.Modal):
 
                 if quantity < 1 or (self.kind == "gift" and quantity > 30):
                     raise ValueError()
-                if self.kind == "buy" and quantity > 10000:
-                    with get_connection() as read_conn:
-                        candidate = get_product(read_conn, interaction.guild_id, product_id)
-                        if get_product_store_code(candidate) != "B01":
-                            raise ValueError()
+                # 商品購入資格與數量上限在 buy() 的交易內驗證。
+                # 不要在 Modal 首次回應前同步讀取遠端 Turso。
 
             if self.kind == "gift":
                 recipient_id = int(
@@ -1933,17 +1930,26 @@ async def _open_shop_for_character(interaction, character_id, black=False, categ
 async def _hub(interaction, character_id, *, edit=False):
     from modules.zzz_shop_home import home_text
     from modules.player_store_portal import ShopHubView
-    from core.permissions import Actor
-    actor=Actor.from_interaction(interaction)
-    with get_connection() as db:
-        require_character(db,actor,character_id)
-        black_allowed=has_black_access(db,interaction.guild_id,character_id)
-    content=home_text(character_id,interaction.guild_id,black_allowed)
-    view=ShopHubView(interaction.user.id,character_id,interaction.guild_id)
-    if edit:
-        await interaction.response.edit_message(content=content,view=view)
-    else:
-        await interaction.response.send_message(content,view=view,ephemeral=True)
+    actor = Actor.from_interaction(interaction)
+    if not interaction.response.is_done():
+        await interaction.response.defer(ephemeral=True, thinking=not edit)
+
+    def build():
+        with get_connection() as db:
+            require_character(db, actor, character_id)
+            black_allowed = has_black_access(db, interaction.guild_id, character_id)
+        return (home_text(character_id, interaction.guild_id, black_allowed),
+                ShopHubView(interaction.user.id, character_id, interaction.guild_id))
+
+    try:
+        content, view = await asyncio.to_thread(build)
+        if edit:
+            await interaction.edit_original_response(content=content, view=view)
+        else:
+            await interaction.followup.send(content, view=view, ephemeral=True)
+    except Exception:
+        logging.getLogger(__name__).exception('商城返回首頁失敗')
+        await interaction.followup.send('⚠️ 返回商城失敗，請查看 Render Logs。', ephemeral=True)
 
 
 class ShopCharacterSelect(discord.ui.Select):
