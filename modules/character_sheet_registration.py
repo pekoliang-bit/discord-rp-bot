@@ -746,9 +746,12 @@ async def do_register(
         sheet_text = await intercept_registration(
             interaction, kind=kind, name=name, source_message=message,
             owner_id=true_owner, character_id=character_id)
+    official_verified = None
     if kind == 'official_npc':
-        from modules.official_npc_channels import require_faction
-        require_faction(sheet_text)
+        from modules.npc_history_v23 import validate_official_registration_sheet
+        official_verified = validate_official_registration_sheet(sheet_text)
+        # 舊版欄位補正完成後，以正式角色單姓名為準，避免保留佔位名稱。
+        name = official_verified['name']
 
     new_id = register_sheet(
         interaction.guild_id,
@@ -769,12 +772,18 @@ async def do_register(
         from modules.npc_history_v23 import apply_official_sheet_attributes, _sheet_photo
         apply_official_sheet_attributes(interaction.guild_id, new_id, sheet_text)
         photo = _sheet_photo(message)
-        if photo:
+        # 即使沒有照片，仍須儲存代表色與生日。
+        if official_verified is not None:
             with transaction() as db:
                 row = db.execute('SELECT settings_json FROM characters WHERE guild_id=? AND id=?',
                     (str(interaction.guild_id), new_id)).fetchone()
                 settings = json.loads((row['settings_json'] if row else '{}') or '{}')
-                settings.setdefault('portrait_url', photo)
+                if photo:
+                    settings.setdefault('portrait_url', photo)
+                if official_verified:
+                    settings['color_hex'] = official_verified['color_hex']
+                    settings['theme_color'] = official_verified['color_hex']
+                    settings['birthday'] = official_verified['birthday']
                 db.execute('UPDATE characters SET settings_json=? WHERE guild_id=? AND id=?',
                     (json.dumps(settings, ensure_ascii=False), str(interaction.guild_id), new_id))
 
